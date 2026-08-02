@@ -65,6 +65,7 @@ const { bass, speed, cut } = require('./features/audio_editor');
 const registerHelpCommand = require('./features/help');
 const registerOwnerCommands = require('./features/pp');
 const registerMemeCommands = require('./features/meme');
+const activity = require('./features/activity');
 const lyrics = require('./features/lyrics');
 const shazam = require('./features/shazam');
 const spotify = require('./features/spotify');
@@ -692,6 +693,8 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}revoke
 │ ${config.prefix}ginfo
 │ ${config.prefix}join
+│ ${config.prefix}inactive
+│ ${config.prefix}autoreact
 ╰──────────────────────╯
 
 ╭──────────────────────╮
@@ -2946,6 +2949,35 @@ ${config.prefix}setvar <key> <value>
                 const k = `${msg.key.remoteJid}:${id}`;
                 if (!messageStore.has(k)) messageStore.set(k, msg.message);
             } catch {}
+
+            // Track activity (24h window, global across groups)
+            // Any non-bot message or reaction in a group marks the sender as active
+            try {
+                if (Permissions.isGroup(msg.key.remoteJid)) {
+                    const senderJidForActivity = msg.key.participant || msg.key.remoteJid;
+                    const isReactionMsg = !!msg.message.reactionMessage;
+                    // Skip purely system/self-originated messages
+                    const isProtocol = !!msg.message.protocolMessage;
+                    if (!msg.key.fromMe && !isProtocol && senderJidForActivity) {
+                        activity.recordActivity(msg.key.remoteJid, senderJidForActivity);
+                    }
+                    // Autoreact: react to incoming group messages (not reactions) when enabled
+                    if (!msg.key.fromMe && !isReactionMsg && !isProtocol && msg.message) {
+                        const enabled = activity.isAutoreactEnabled(msg.key.remoteJid);
+                        if (enabled) {
+                            try {
+                                await sock.sendMessage(msg.key.remoteJid, {
+                                    react: { text: activity.pickReactEmoji(), key: msg.key }
+                                });
+                            } catch (reactErr) {
+                                // ignore reaction errors
+                            }
+                        }
+                    }
+                }
+            } catch (activityErr) {
+                console.error('❌ Activity tracking error:', activityErr.message);
+            }
 
             const isRevoke = !!msg.message.protocolMessage && msg.message.protocolMessage.type === 0;
             if (isRevoke) {

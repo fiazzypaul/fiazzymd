@@ -428,6 +428,104 @@ ${inviteLink}
     }
   });
 
+  registerCommand('inactive', 'List or kick members inactive for the last 24h (admin/owner only)', async (sockInst, msg, args) => {
+    const jid = msg.key.remoteJid;
+    if (!isGroup(jid)) { await sockInst.sendMessage(jid, { text: '❌ This command is only for groups!' }); return; }
+    const ownerBypass = isOwnerMsg(msg);
+    if (!ownerBypass) {
+      const admin = await isUserAdmin(sockInst, jid, msg.key.participant);
+      if (!admin) { await sockInst.sendMessage(jid, { text: '❌ Only admins can use this command!' }); return; }
+    }
+
+    // Optional: .inactive kick -> actually kick; otherwise just list
+    const doKick = (args[0] || '').toLowerCase() === 'kick';
+
+    const activity = require('./activity');
+    try {
+      const meta = await sockInst.groupMetadata(jid);
+      const botJid = (sockInst.user && sockInst.user.id) ? sockInst.user.id.split(':')[0] + '@s.whatsapp.net' : '';
+      const inactive = activity.getInactiveParticipants(jid, meta.participants, { excludeAdmins: true, botJid });
+
+      if (!inactive.length) {
+        await sockInst.sendMessage(jid, { text: '✅ Everyone has been active in the last 24h — no inactive members found.' });
+        return;
+      }
+
+      // Format list (cap display at 30 for readability)
+      const display = inactive.slice(0, 30);
+      let text = `⏳ *Inactive members (24h)* — ${inactive.length} found\n\n`;
+      display.forEach((jid2, i) => {
+        text += `${i + 1}. @${jid2.split('@')[0]}\n`;
+      });
+      if (inactive.length > display.length) text += `\n…and ${inactive.length - display.length} more`;
+
+      if (!doKick) {
+        text += `\n\n_To kick them, run ${config.prefix}inactive kick_`;
+        await sockInst.sendMessage(jid, { text, mentions: display });
+        return;
+      }
+
+      // Actually kick (in batches of 30)
+      text += `\n\n⏳ Kicking ${inactive.length} members...`;
+      await sockInst.sendMessage(jid, { text });
+      for (let i = 0; i < inactive.length; i += 30) {
+        const batch = inactive.slice(i, i + 30);
+        try {
+          await sockInst.groupParticipantsUpdate(jid, batch, 'remove');
+        } catch (kickErr) {
+          console.error('❌ Inactive kick batch error:', kickErr.message);
+        }
+      }
+      await sockInst.sendMessage(jid, { text: `✅ Kicked ${inactive.length} inactive members.` });
+    } catch (e) {
+      await sockInst.sendMessage(jid, { text: `❌ Failed: ${e.message}` });
+    }
+  });
+
+  registerCommand('autoreact', 'Toggle auto-reaction in this group or globally (admin/owner only)', async (sockInst, msg, args) => {
+    const activity = require('./activity');
+    const jid = msg.key.remoteJid;
+    const sub = (args[0] || '').toLowerCase();
+    const ownerBypass = isOwnerMsg(msg);
+
+    if (sub === 'global') {
+      // Owner-only: apply to all groups
+      if (!ownerBypass) { await sockInst.sendMessage(jid, { text: '❌ Only the bot owner can control global autoreact!' }); return; }
+      const on = (args[1] || '').toLowerCase() === 'on';
+      activity.setAutoreactGlobal(on);
+      await sockInst.sendMessage(jid, { text: on ? '🌍 Auto-react enabled globally (all groups).' : '🌍 Auto-react disabled globally.' });
+      return;
+    }
+
+    // Per-group toggling: admins/owner
+    if (!isGroup(jid)) { await sockInst.sendMessage(jid, { text: '❌ This command is only for groups!' }); return; }
+    if (!ownerBypass) {
+      const admin = await isUserAdmin(sockInst, jid, msg.key.participant);
+      if (!admin) { await sockInst.sendMessage(jid, { text: '❌ Only admins can use this command!' }); return; }
+    }
+
+    if (sub === 'on') {
+      activity.setAutoreactGroup(jid, true);
+      await sockInst.sendMessage(jid, { text: '✅ Auto-react enabled in this group.' });
+      return;
+    }
+    if (sub === 'off') {
+      activity.setAutoreactGroup(jid, false);
+      await sockInst.sendMessage(jid, { text: '✅ Auto-react disabled in this group.' });
+      return;
+    }
+
+    // Status view
+    const status = activity.getAutoreactStatus(jid);
+    await sockInst.sendMessage(jid, {
+      text: `📊 *Auto-react status*\n\n` +
+        `• This group: ${status.group ? 'ON' : 'OFF'}\n` +
+        `• Global: ${status.global ? 'ON' : 'OFF'}\n\n` +
+        `Usage:\n${config.prefix}autoreact on|off   — this group\n` +
+        `${config.prefix}autoreact global on|off — all groups (owner only)`
+    });
+  });
+
   registerCommand('ginfo', 'Show group invite info from link', async (sockInst, msg, args) => {
     const text = args.join(' ') || msg.message?.extendedTextMessage?.text || '';
     const match = text.match(/chat\.whatsapp\.com\/([0-9A-Za-z]{20,24})/i);
