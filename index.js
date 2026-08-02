@@ -65,7 +65,6 @@ const { bass, speed, cut } = require('./features/audio_editor');
 const registerHelpCommand = require('./features/help');
 const registerOwnerCommands = require('./features/pp');
 const registerMemeCommands = require('./features/meme');
-const registerNsfwCommands = require('./features/nsfw');
 const lyrics = require('./features/lyrics');
 const shazam = require('./features/shazam');
 const spotify = require('./features/spotify');
@@ -692,6 +691,7 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}invite
 │ ${config.prefix}revoke
 │ ${config.prefix}ginfo
+│ ${config.prefix}join
 ╰──────────────────────╯
 
 ╭──────────────────────╮
@@ -702,11 +702,15 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}session
 │ ${config.prefix}repo
 │ ${config.prefix}vv
+│ ${config.prefix}vv2
 │ ${config.prefix}block
 │ ${config.prefix}del
 │ ${config.prefix}sticker
 │ ${config.prefix}sticker2
+│ ${config.prefix}gif
 │ ${config.prefix}img
+│ ${config.prefix}save
+│ ${config.prefix}image
 │ ${config.prefix}getjid
 │ ${config.prefix}savejid
 │ ${config.prefix}gemini
@@ -800,12 +804,12 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}anime
 │ ${config.prefix}anime2
 │ ${config.prefix}emojimix
+│ ${config.prefix}fancy
 ╰──────────────────────╯
 
 ╭──────────────────────╮
 │  🎭 *MEME*  │
 ╰──────────────────────╯
-│ ${config.prefix}kill
 │ ${config.prefix}hug
 │ ${config.prefix}kiss
 │ ${config.prefix}slap
@@ -816,13 +820,6 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}bite
 │ ${config.prefix}happy
 │ ${config.prefix}pat
-╰──────────────────────╯
-
-╭──────────────────────╮
-│  🔞 *NSFW*  │
-╰──────────────────────╯
-│ ${config.prefix}goon1
-│ ${config.prefix}goon2
 ╰──────────────────────╯
 
 ╭──────────────────────╮
@@ -853,6 +850,9 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}setsudo
 │ ${config.prefix}delsudo
 │ ${config.prefix}seesudo
+│ ${config.prefix}pm2status
+│ ${config.prefix}warnlimit
+│ ${config.prefix}pp
 ╰──────────────────────╯
 
 💡 ${config.prefix}help <command> for usage
@@ -2562,32 +2562,71 @@ ${config.prefix}setvar <key> <value>
         const isOwner = normalizedSender === normalizedOwner || senderJid.includes(normalizedOwner) || msg.key.fromMe;
         if (!isOwner) { await sock.sendMessage(jid, { text: '❌ Owner only.' }); return; }
         const raw = args.join(' ').trim();
-        if (!raw) { await sock.sendMessage(jid, { text: `💡 Usage:\n- ${config.prefix}schedule in 10m <text>\n- ${config.prefix}schedule at 2025-12-01 14:30 <text>\n- ${config.prefix}schedule at 2025-12-01 14:30 <jid> <text>` }); return; }
+        if (!raw) { await sock.sendMessage(jid, { text: `💡 *Usage:* ${config.prefix}schedule <time> <text> [to <target>]\n\n*Time options:*\n- in 10m / in 2h\n- at 2025-12-01 14:30\n\n*Target (optional, default = this chat):*\n- to +<phone number>  → DM the user (e.g., to +2349012345678)\n- to <jid>  → any JID ending with @ (e.g., 2349012345678@s.whatsapp.net, ...@g.us, ...@lid)\n- to <saved name>\n\n*Examples:*\n- ${config.prefix}schedule in 10m Good morning\n- ${config.prefix}schedule in 10m Good morning to +2349012345678\n- ${config.prefix}schedule in 10m Reminder to 2349012345678@s.whatsapp.net` }); return; }
+
+        // Resolve a target from a JID (ends with @...), a +phone number, or a saved name
+        const resolveTarget = (input) => {
+            const t = String(input || '').trim();
+            if (!t) return null;
+            // Any JID ends with @... (s.whatsapp.net, g.us, lid, newsletter, etc.)
+            if (t.includes('@')) return t;
+            // Saved name mapping
+            const byName = jids.resolveJid(t, null);
+            if (byName) return byName;
+            // User DM numbers MUST start with '+' so plain numbers inside text aren't treated as targets
+            if (t.startsWith('+')) {
+                const digits = t.replace(/[^0-9]/g, '');
+                if (digits.length >= 7) return `${digits}@s.whatsapp.net`;
+            }
+            return null;
+        };
+
         let targetJid = jid;
         let timestamp = null;
         let text = '';
-        if (raw.startsWith('in ')) {
-            const m = raw.match(/^in\s+(\d+)([mh])\s+([\s\S]+)$/);
+
+        // 1) Explicit "to <target>" clause (e.g. "to +2349012345678", "to 234...@s.whatsapp.net")
+        let work = raw;
+        const toMatch = work.match(/\s+to\s+(\S+)\s*$/i);
+        if (toMatch) {
+            const resolved = resolveTarget(toMatch[1]);
+            if (!resolved) { await sock.sendMessage(jid, { text: `❌ Unknown target: ${toMatch[1]}\n\nUse +<phone number> (e.g., +2349012345678), a JID ending with @..., or a saved name.` }); return; }
+            targetJid = resolved;
+            work = work.slice(0, toMatch.index).trim();
+        }
+
+        // 2) Trailing target with no "to" keyword: only a +phone number or a digit-JID (e.g. "... 10m Hi +2349012345678")
+        const trailing = work.match(/\s+(\+\d{7,15}|\d{7,15}@\S+)\s*$/);
+        if (trailing) {
+            const resolved = resolveTarget(trailing[1]);
+            if (resolved) { targetJid = resolved; work = work.slice(0, trailing.index).trim(); }
+        }
+
+        // 3) Parse the time from the remaining text
+        if (work.startsWith('in ')) {
+            const m = work.match(/^in\s+(\d+)([mh])\s+([\s\S]+)$/);
             if (!m) { await sock.sendMessage(jid, { text: '❌ Invalid format. Example: schedule in 10m Hello' }); return; }
             const n = parseInt(m[1]); const unit = m[2]; text = m[3];
             const delta = unit === 'm' ? n * 60000 : n * 3600000;
             timestamp = Date.now() + delta;
-        } else if (raw.startsWith('at ')) {
-            const m = raw.match(/^at\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?:\s+([^\s]+))?\s+([\s\S]+)$/);
+        } else if (work.startsWith('at ')) {
+            const m = work.match(/^at\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\s+([\s\S]+)$/);
             if (!m) { await sock.sendMessage(jid, { text: '❌ Invalid format. Example: schedule at 2025-12-01 14:30 Hello' }); return; }
-            const dateStr = m[1]; const timeStr = m[2]; const maybeJid = m[3]; text = m[4];
+            const dateStr = m[1]; const timeStr = m[2]; text = m[3];
             const dt = new Date(`${dateStr}T${timeStr}:00`);
             timestamp = dt.getTime();
-            if (maybeJid) {
-                const resolved = jids.resolveJid(maybeJid);
-                if (!resolved) { await sock.sendMessage(jid, { text: `❌ Unknown JID or name: ${maybeJid}` }); return; }
-                targetJid = resolved;
+            // Legacy: "at <date> <time> <jid> <text>" — first token after time resolves as a target
+            const legacy = text.match(/^(\S+)\s+([\s\S]+)$/);
+            if (legacy) {
+                const legacyTarget = resolveTarget(legacy[1]);
+                if (legacyTarget) { targetJid = legacyTarget; text = legacy[2]; }
             }
         } else { await sock.sendMessage(jid, { text: '❌ Start with "in" or "at".' }); return; }
         if (!timestamp || isNaN(timestamp)) { await sock.sendMessage(jid, { text: '❌ Invalid time.' }); return; }
+        if (!text.trim()) { await sock.sendMessage(jid, { text: '❌ Message text is empty.' }); return; }
         const id = `sch_${Date.now()}_${Math.random().toString(36).slice(2,7)}`;
         scheduler.addSchedule({ id, jid: targetJid, text, timestamp, createdBy: senderJid });
-        await sock.sendMessage(jid, { text: `✅ Scheduled (ID: ${id})\n• Chat: ${targetJid}\n• Time: ${new Date(timestamp).toLocaleString()}` });
+        await sock.sendMessage(jid, { text: `✅ Scheduled (ID: ${id})\n• Chat: ${targetJid}\n• Time: ${new Date(timestamp).toLocaleString()}\n• Text: ${text.slice(0, 50)}` });
     });
 
     registerCommand('schedules', 'List scheduled messages (owner only)', async (sock, msg) => {
@@ -4059,9 +4098,6 @@ ${config.prefix}setvar <key> <value>
 
       // Register Meme Commands
       registerMemeCommands({ registerCommand, sock, config });
-      
-      // Register NSFW Commands
-      registerNsfwCommands({ registerCommand, sock, config });
     }
     catch (e) {
       console.error('❌ Failed to register apk command:', e && e.message ? e.message : e);

@@ -3,8 +3,7 @@ const registerHelpCommand = ({ sock, config, commands, registerCommand, CHANNEL_
         if (args.length === 0) {
             // Define Categories
             const categories = {
-                '🎭 Meme': ['kill', 'hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat'],
-                '🔞 NSFW': ['goon1', 'goon2'],
+                '🎭 Meme': ['hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat'],
                 '🎬 Media & Stickers': ['sticker', 'sticker2', 'simage', 'gif', 'yts', 'ytvideo', 'movie', 'movies', 'tiktok'],
                 '🤖 AI': ['gemini', 'chatgpt', 'img'],
                 '👥 Group': ['add', 'kick', 'kickall', 'kickgroup', 'promote', 'demote', 'tag', 'tagall', 'invite', 'mute', 'unmute', 'welcome', 'autostatus', 'warn', 'resetwarn', 'antilink', 'revoke', 'ginfo', 'join'],
@@ -47,7 +46,7 @@ const registerHelpCommand = ({ sock, config, commands, registerCommand, CHANNEL_
             const secondary = (args[1] || '').toLowerCase();
 
             // Meme Commands Documentation
-            const memeCommands = ['kill', 'hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat'];
+            const memeCommands = ['hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat'];
             if (memeCommands.includes(primary)) {
                  const text = `📖 *${config.prefix}${primary}*\n\nSend an animated ${primary} GIF.\n\n*Usage:*\n- ${config.prefix}${primary} @user\n- Reply to a user with ${config.prefix}${primary}\n\n*Example:*\n- ${config.prefix}${primary} @fiazzy`;
                 await sock.sendMessage(msg.key.remoteJid, { text });
@@ -120,7 +119,7 @@ const registerHelpCommand = ({ sock, config, commands, registerCommand, CHANNEL_
                 return;
             }
             if (primary === 'schedule') {
-                const text = `📖 *${config.prefix}schedule* (owner only)\n\nSchedule a message:\n- ${config.prefix}schedule in 10m <text>\n- ${config.prefix}schedule in 2h <text>\n- ${config.prefix}schedule at 2025-12-01 14:30 <text>\n- ${config.prefix}schedule at 2025-12-01 14:30 <jid> <text>`;
+                const text = `📖 *${config.prefix}schedule* (owner only)\n\nSchedule a message (defaults to this chat).\n\n*Time options:*\n- ${config.prefix}schedule in 10m <text>\n- ${config.prefix}schedule in 2h <text>\n- ${config.prefix}schedule at 2025-12-01 14:30 <text>\n\n*Send to a DM/group:*\n- ${config.prefix}schedule in 10m <text> to +2349012345678  (user DM, + required)\n- ${config.prefix}schedule in 10m <text> to 2349012345678@s.whatsapp.net  (any @ JID)\n- ${config.prefix}schedule in 10m <text> to 2349012345678@lid\n\n*Notes:*\n- User phone numbers must start with +\n- Any JID ending with @... works (@s.whatsapp.net, @g.us, @lid)\n- You can also use a saved name`;
                 await sock.sendMessage(msg.key.remoteJid, { text });
                 return;
             }
@@ -176,6 +175,51 @@ const registerHelpCommand = ({ sock, config, commands, registerCommand, CHANNEL_
             }
             if (primary === 'speed') {
                  const text = `📖 *${config.prefix}speed*\\n\\nChange audio playback speed.\\n\\n*Usage:*\\n- ${config.prefix}speed <multiplier>\\n\\n*Examples:*\\n- ${config.prefix}speed 1.5x (Fast)\\n- ${config.prefix}speed 0.5 (Slow)\\n\\n*Note:* Reply to an audio message.`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'pp') {
+                const text = `📖 *${config.prefix}pp* (owner only)\n\nSets the bot's profile picture.\n\n*Usage:* Reply to an image with ${config.prefix}pp\n\n*Example:*\n- Send an image, then reply to it with ${config.prefix}pp`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'pm2status') {
+                const text = `📖 *${config.prefix}pm2status* (owner only)\n\nShows whether the bot is managed by PM2 and its current status.\n\n*Usage:* ${config.prefix}pm2status`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'vv2') {
+                const text = `📖 *${config.prefix}vv2*\n\nOpens a view-once (disappearing) message and sends it privately to your DM.\n\n*Usage:* Reply to a view-once message with ${config.prefix}vv2`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'save') {
+                const text = `📖 *${config.prefix}save*\n\nSaves a replied status (image/video/text) or message to your chat.\n\n*Usage:* Reply to a status/media message with ${config.prefix}save`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'image') {
+                const text = `📖 *${config.prefix}image <query>*\n\nSearches Google for images and sends them.\n\n*Usage:* ${config.prefix}image <search terms>\n\n*Examples:*\n- ${config.prefix}image cute cats\n- ${config.prefix}image mountains`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'fancy') {
+                const text = `📖 *${config.prefix}fancy*\n\nConverts text into fancy Unicode styles.\n\n*Usage:*\n- ${config.prefix}fancy <text> → show all styles\n- ${config.prefix}fancy <style> <text> → apply a style\n- Reply to a message with ${config.prefix}fancy <style>\n\n*Example:* ${config.prefix}fancy 7 Hello`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'simage') {
+                const text = `📖 *${config.prefix}simage*\n\nConverts a sticker into an image, or an animated sticker into a video.\n\n*Usage:* Reply to a sticker with ${config.prefix}simage`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'join') {
+                const text = `📖 *${config.prefix}join* (owner only)\n\nJoins a group using its invite link.\n\n*Usage:*\n- Reply to an invite link message with ${config.prefix}join\n- ${config.prefix}join <invite link>\n\n*Example:* ${config.prefix}join https://chat.whatsapp.com/ABCDEF1234567890`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'warnlimit') {
+                const text = `📖 *${config.prefix}warnlimit* (owner only)\n\nSets how many warnings a member can get before being kicked from the group.\n\n*Usage:* ${config.prefix}warnlimit <number>\n\n*Example:* ${config.prefix}warnlimit 5`;
                 await sock.sendMessage(msg.key.remoteJid, { text });
                 return;
             }

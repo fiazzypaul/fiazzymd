@@ -372,11 +372,13 @@ ${inviteLink}
     await sockInst.sendMessage(msg.key.remoteJid, { text: `✅ Reset warnings for @${targetJid.split('@')[0]} (had ${prev})`, mentions: [targetJid] });
   });
 
-  registerCommand('warnlimit', 'Set warn limit for this group', async (sockInst, msg, args) => {
-    if (!isGroup(msg.key.remoteJid)) { await sockInst.sendMessage(msg.key.remoteJid, { text: '❌ This command is only for groups!' }); return; }
-    if (!args[0]) { const current = warnLimits.get(msg.key.remoteJid) || 3; await sockInst.sendMessage(msg.key.remoteJid, { text: `📊 Current warn limit: ${current}\n\nUse ${config.prefix}warnlimit <number>` }); return; }
-    const n = parseInt(args[0]); if (isNaN(n) || n < 1) { await sockInst.sendMessage(msg.key.remoteJid, { text: '❌ Provide a valid number (1 or more)' }); return; }
-    warnLimits.set(msg.key.remoteJid, n); await sockInst.sendMessage(msg.key.remoteJid, { text: `✅ Warn limit set to ${n}` });
+  registerCommand('warnlimit', 'Set warn limit for this group (owner only)', async (sockInst, msg, args) => {
+    const jid = msg.key.remoteJid;
+    if (!isOwnerMsg(msg)) { await sockInst.sendMessage(jid, { text: '❌ Only the bot owner can use this command!' }); return; }
+    if (!isGroup(jid)) { await sockInst.sendMessage(jid, { text: '❌ This command is only for groups!' }); return; }
+    if (!args[0]) { const current = warnLimits.get(jid) || 3; await sockInst.sendMessage(jid, { text: `💡 *How to use ${config.prefix}warnlimit* (owner only)\n\nSets how many warnings a member can get before being kicked.\n\n*Usage:* ${config.prefix}warnlimit <number>\n\n*Current limit:* ${current}\n\n*Example:* ${config.prefix}warnlimit 5` }); return; }
+    const n = parseInt(args[0]); if (isNaN(n) || n < 1) { await sockInst.sendMessage(jid, { text: '❌ Provide a valid number (1 or more)' }); return; }
+    warnLimits.set(jid, n); await sockInst.sendMessage(jid, { text: `✅ Warn limit set to ${n}` });
   });
 
   registerCommand('antilink', 'Toggle anti-link for this chat', async (sockInst, msg, args) => {
@@ -411,16 +413,18 @@ ${inviteLink}
     }
   });
 
-  registerCommand('join', 'Join a group via invite link', async (sockInst, msg, args) => {
+  registerCommand('join', 'Join a group via invite link (owner only)', async (sockInst, msg, args) => {
+    const jid = msg.key.remoteJid;
+    if (!isOwnerMsg(msg)) { await sockInst.sendMessage(jid, { text: '❌ Only the bot owner can use this command!' }); return; }
     const text = args.join(' ') || msg.message?.extendedTextMessage?.text || '';
     const match = text.match(/chat\.whatsapp\.com\/([0-9A-Za-z]{20,24})/i);
-    if (!match) { await sockInst.sendMessage(msg.key.remoteJid, { text: '❌ Invalid or missing invite link.' }); return; }
+    if (!match) { await sockInst.sendMessage(jid, { text: `💡 *How to use ${config.prefix}join* (owner only)\n\nJoins a group using its invite link.\n\n*Usage:*\n- Reply to an invite link message with ${config.prefix}join\n- ${config.prefix}join <invite link>\n\n*Example:*\n${config.prefix}join https://chat.whatsapp.com/ABCDEF1234567890` }); return; }
     const code = match[1];
     try {
       const res = await sockInst.groupAcceptInvite(code);
-      await sockInst.sendMessage(msg.key.remoteJid, { text: `✅ Joined or request sent. Group: ${res}` });
+      await sockInst.sendMessage(jid, { text: `✅ Joined or request sent. Group: ${res}` });
     } catch (e) {
-      await sockInst.sendMessage(msg.key.remoteJid, { text: `❌ Failed to join: ${e.message}` });
+      await sockInst.sendMessage(jid, { text: `❌ Failed to join: ${e.message}` });
     }
   });
 

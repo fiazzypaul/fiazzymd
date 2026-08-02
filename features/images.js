@@ -1,6 +1,7 @@
 const fetch = (...args) => import('node-fetch').then(({ default: fetch }) => fetch(...args));
 const fs = require('fs');
 const path = require('path');
+const sharp = require('sharp');
 
 /**
  * Search for images using Google Custom Search API
@@ -109,10 +110,20 @@ async function downloadImage(url, filename) {
       throw new Error(`Failed to download: ${response.status}`);
     }
 
-    const buffer = await response.buffer();
-    const filepath = path.join(downloadsDir, filename);
+    const buffer = Buffer.from(await response.arrayBuffer());
 
-    fs.writeFileSync(filepath, buffer);
+    // Convert to PNG so WhatsApp can always display it
+    // (handles webp/bmp/tiff/avif and other formats WhatsApp can't open)
+    let pngBuffer = buffer;
+    try {
+      pngBuffer = await sharp(buffer).png().toBuffer();
+    } catch (convErr) {
+      console.warn(`⚠️ PNG conversion failed for ${url}: ${convErr.message}. Skipping.`);
+      throw new Error('Unsupported or invalid image format');
+    }
+
+    const filepath = path.join(downloadsDir, `${filename}.png`);
+    fs.writeFileSync(filepath, pngBuffer);
     return filepath;
   } catch (error) {
     console.error(`❌ Download error for ${url}:`, error.message);
@@ -132,8 +143,8 @@ async function downloadImages(urls, query) {
 
   for (let i = 0; i < urls.length; i++) {
     try {
-      const ext = getImageExtension(urls[i]);
-      const filename = `${sanitizedQuery}_${i + 1}${ext}`;
+      // downloadImage always outputs a .png file
+      const filename = `${sanitizedQuery}_${i + 1}`;
       const filepath = await downloadImage(urls[i], filename);
       downloaded.push(filepath);
     } catch (error) {
@@ -143,14 +154,6 @@ async function downloadImages(urls, query) {
   }
 
   return downloaded;
-}
-
-/**
- * Get file extension from URL
- */
-function getImageExtension(url) {
-  const match = url.match(/\.(jpg|jpeg|png|gif|webp|bmp)/i);
-  return match ? match[0] : '.jpg';
 }
 
 /**

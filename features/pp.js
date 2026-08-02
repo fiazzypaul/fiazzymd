@@ -18,7 +18,7 @@ async function updateBotProfilePicture(sock, msg, config) {
 
     const quotedMsg = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
     if (!quotedMsg || !quotedMsg.imageMessage) {
-        await sock.sendMessage(msg.key.remoteJid, { text: '❌ Please reply to an image with .pp' });
+        await sock.sendMessage(msg.key.remoteJid, { text: `💡 *How to use .pp* (owner only)\n\nSets the bot's profile picture.\n\n*Usage:* Reply to an image with .pp\n\n*Steps:*\n1. Send or pick an image to use as the profile picture\n2. Reply to that image with .pp\n\n*Example:*\n- Send an image → reply to it with .pp` });
         return;
     }
 

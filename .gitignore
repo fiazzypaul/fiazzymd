@@ -21,6 +21,7 @@ nul
 # Local AI tooling
 .trae/documents/
 .claude/
+claude-proxy.js
  
 # Project data folders
 database/

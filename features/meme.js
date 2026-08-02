@@ -19,35 +19,49 @@ if (!fs.existsSync(tempDir)) {
     fs.mkdirSync(tempDir, { recursive: true });
 }
 
-// Waifu.pics Base URL (No API Key required)
-const BASE_URL = 'https://api.waifu.pics/sfw';
+// Fetch a reaction GIF: nekos.best v2 (primary) with OtakuGIFs as fallback
+const getRandomGif = async (action) => {
+    const target = String(action || '').toLowerCase().trim();
 
-const getWaifuGif = async (category) => {
+    // Remap commands the providers don't support to supported equivalents
+    const actionMap = {
+        'party': 'dance',  // Both providers support "dance"
+        'winner': 'happy'  // Both providers support "happy"
+    };
+    const resolved = actionMap[target] || target;
+
+    // Primary: nekos.best API v2 (requires a User-Agent header)
     try {
-        // Map commands to waifu.pics categories
-        const categoryMap = {
-            'kill': 'kill',
-            'hug': 'hug',
-            'kiss': 'kiss',
-            'slap': 'slap',
-            'punch': 'bonk',   // Mapped punch to bonk
-            'party': 'dance',  // Mapped party to dance
-            'winner': 'happy'  // Mapped winner to happy
-        };
-
-        const targetCategory = categoryMap[category] || category;
-        const url = `${BASE_URL}/${targetCategory}`;
-        
-        const response = await axios.get(url);
-        
-        if (response.data && response.data.url) {
-            return response.data.url;
+        const response = await fetch(`https://nekos.best/api/v2/${encodeURIComponent(resolved)}`, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': 'application/json'
+            }
+        });
+        if (response.ok) {
+            const data = await response.json();
+            if (data.results && data.results[0]?.url) {
+                return data.results[0].url;
+            }
         }
-        return null;
-    } catch (error) {
-        console.error(`Error fetching GIF from waifu.pics for ${category}:`, error);
-        return null;
+    } catch (err) {
+        // Primary failed, proceed quietly to fallback
     }
+
+    // Fallback: OtakuGIFs API
+    try {
+        const response = await fetch(`https://api.otakugifs.xyz/gif?reaction=${encodeURIComponent(resolved)}`);
+        if (response.ok) {
+            const data = await response.json();
+            if (data.url) {
+                return data.url;
+            }
+        }
+    } catch (err) {
+        // Both failed
+    }
+
+    return null;
 };
 
 const convertGifToMp4 = async (gifUrl) => {
@@ -82,7 +96,7 @@ const convertGifToMp4 = async (gifUrl) => {
 };
 
 const registerMemeCommands = ({ registerCommand, sock, config }) => {
-    const commands = ['kill', 'hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat'];
+    const commands = ['hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat'];
 
     commands.forEach(cmd => {
         registerCommand(cmd, `Send a ${cmd} GIF`, async (sock, msg, args) => {
@@ -126,11 +140,6 @@ const registerMemeCommands = ({ registerCommand, sock, config }) => {
                     caption = targetJid 
                         ? `🏆 @${senderName} declares @${targetName} the winner!` 
                         : `🏆 @${senderName} is the winner!`;
-                    break;
-                case 'kill':
-                    caption = targetJid 
-                        ? `🔪 @${senderName} killed @${targetName}!` 
-                        : `🔪 @${senderName} chose violence!`;
                     break;
                 case 'hug':
                     caption = targetJid 
@@ -181,7 +190,7 @@ const registerMemeCommands = ({ registerCommand, sock, config }) => {
 
             try {
                 // Fetch GIF URL
-                const gifUrl = await getWaifuGif(cmd);
+                const gifUrl = await getRandomGif(cmd);
 
                 if (gifUrl) {
                     // Convert GIF to MP4
