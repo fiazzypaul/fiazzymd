@@ -9,7 +9,7 @@ const registerHelpCommand = ({ sock, config, commands, registerCommand, CHANNEL_
                 '👥 Group': ['add', 'kick', 'kickall', 'kickgroup', 'promote', 'demote', 'tag', 'tagall', 'invite', 'mute', 'unmute', 'welcome', 'autostatus', 'warn', 'resetwarn', 'antilink', 'revoke', 'ginfo', 'join', 'inactive', 'autoreact'],
                 '🛠️ Tools': ['alive', 'weather', 'translate', 'textmaker', 'fancy', 'fancytext', 'emojimix', 'repo', 'getjid', 'savejid'],
                 '🎵 Audio': ['cut', 'bass', 'speed', 'lyrics', 'shazam'],
-                '👑 Owner': ['sudo', 'otplock', 'schedule', 'schedules', 'schedulecancel', 'pp', 'setvar', 'wapresence']
+                '👑 Owner': ['sudo', 'otplock', 'schedule', 'schedules', 'schedulecancel', 'pp', 'setvar', 'wapresence', 'nverify', 'aza']
             };
 
             let helpText = `🤖 *${config.botName} Help*\n\n`;

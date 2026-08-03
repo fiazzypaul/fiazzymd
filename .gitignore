@@ -23,6 +23,13 @@ nul
 .claude/
 claude-proxy.js
  
+# Tunnel (cloudflared binaries + local scripts)
+tunnel/
+
+# Raw (unobfuscated) source files — never commit
+rawfiles/
+obfuscate.cjs
+
 # Project data folders
 database/
 downloads/

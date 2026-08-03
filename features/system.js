@@ -29,6 +29,54 @@ function restartBot() {
   process.exit(0);
 }
 
+// Fetch PM2 process list (via `pm2 jlist`) and summarize into a printable dashboard.
+async function getPm2Status() {
+  try {
+    const { stdout } = await execPromise('pm2 jlist', { maxBuffer: 1024 * 1024 });
+    const list = JSON.parse(stdout);
+    if (!Array.isArray(list) || list.length === 0) {
+      return { ok: true, managed: false, apps: [] };
+    }
+    const apps = list.map((proc) => {
+      const pm = proc.pm2_env || {};
+      const monit = proc.monit || {};
+      const upSince = pm.pm_uptime ? Math.floor((Date.now() - pm.pm_uptime) / 1000) : 0;
+      const cpu = typeof monit.cpu === 'number' ? monit.cpu : 0;
+      const memMB = typeof monit.memory === 'number' ? (monit.memory / (1024 * 1024)).toFixed(1) : '0';
+      return {
+        name: pm.name || proc.name || 'unknown',
+        id: pm.pm_id !== undefined ? pm.pm_id : (proc.pm_id !== undefined ? proc.pm_id : '-'),
+        status: pm.status || 'unknown',
+        restarts: typeof pm.restart_time === 'number' ? pm.restart_time : 0,
+        uptime: upSince,
+        cpu,
+        memMB,
+        version: pm.version || '',
+        execMode: pm.exec_mode || '',
+        nodeVersion: pm.node_version || (pm.nodeVersion || ''),
+        env: pm.env || {}
+      };
+    });
+    return { ok: true, managed: true, apps };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function formatPm2Uptime(sec) {
+  if (!sec || sec < 0) return '-';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  const parts = [];
+  if (d > 0) parts.push(`${d}d`);
+  if (h > 0) parts.push(`${h}h`);
+  if (m > 0) parts.push(`${m}m`);
+  parts.push(`${s}s`);
+  return parts.join(' ');
+}
+
 function isManagedByPM2() {
   return !!process.env.pm_id;
 }
@@ -88,4 +136,4 @@ async function checkForUpdates() {
   }
 }
 
-module.exports = { getUptime, restartBot, updateAndRestart, checkForUpdates, isManagedByPM2 };
+module.exports = { getUptime, restartBot, updateAndRestart, checkForUpdates, isManagedByPM2, getPm2Status, formatPm2Uptime };

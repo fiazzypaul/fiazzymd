@@ -66,6 +66,8 @@ const registerHelpCommand = require('./features/help');
 const registerOwnerCommands = require('./features/pp');
 const registerMemeCommands = require('./features/meme');
 const activity = require('./features/activity');
+const notes = require('./features/notes');
+const numberverify = require('./features/numberverify');
 const lyrics = require('./features/lyrics');
 const shazam = require('./features/shazam');
 const spotify = require('./features/spotify');
@@ -285,6 +287,224 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
         },
     });
 
+    numberverify.setSock(sock);
+
+    registerCommand('nverify', 'Number-verify: add/list/remove groups, start tunnel, check membership', async (sock, msg, args) => {
+        const jid = msg.key.remoteJid;
+        const isGroupChat = Permissions.isGroup(jid);
+        const sub = (args[0] || '').toLowerCase();
+
+        // In a group: add/remove/list are group admin/owner actions
+        if (isGroupChat && (sub === 'add' || sub === 'remove' || sub === 'list')) {
+            const ownerBypass = (() => {
+                const s = msg.key.participant || msg.key.remoteJid;
+                const no = String(config.ownerNumber).replace(/[^0-9]/g, '');
+                const ns = s.split('@')[0].replace(/[^0-9]/g, '');
+                return ns === no || s.includes(no) || msg.key.fromMe;
+            })();
+            if (!ownerBypass) {
+                const admin = await Permissions.isUserAdmin(sock, jid, msg.key.participant);
+                if (!admin) { await sock.sendMessage(jid, { text: '❌ Only admins can use this command!' }); return; }
+            }
+            if (sub === 'add') {
+                const name = args[1];
+                if (!name) { await sock.sendMessage(jid, { text: `❌ Usage: ${config.prefix}nverify add <name>` }); return; }
+                const res = numberverify.addGroup(name, jid);
+                if (!res.ok) return await sock.sendMessage(jid, { text: `❌ ${res.error}` });
+                await sock.sendMessage(jid, { text: `✅ Registered this group as \`${res.name}\`.\n\nRun ${config.prefix}nverify start in a DM to bring up the tunnel.` });
+                return;
+            }
+            if (sub === 'remove') {
+                const name = args[1];
+                if (!name) { await sock.sendMessage(jid, { text: `❌ Usage: ${config.prefix}nverify remove <name>` }); return; }
+                const res = numberverify.removeGroup(name);
+                if (!res.ok) return await sock.sendMessage(jid, { text: `❌ ${res.error}` });
+                await sock.sendMessage(jid, { text: `✅ Removed \`${res.name}\` from numberverify.` });
+                return;
+            }
+            // list
+            const groups = numberverify.listGroups();
+            const names = Object.keys(groups);
+            if (!names.length) return await sock.sendMessage(jid, { text: '📋 No groups registered yet.' });
+            const lines = names.map((n, i) => `${i + 1}. ${n} — ${groups[n]}`).join('\n');
+            await sock.sendMessage(jid, { text: `📋 *Registered groups:*\n\n${lines}` });
+            return;
+        }
+
+        // DM-only (owner) control
+        if (isGroupChat) {
+            await sock.sendMessage(jid, { text: `❌ Control commands (start/stop/status/url) only work in a DM with the owner.` });
+            return;
+        }
+        const senderJid = msg.key.participant || msg.key.remoteJid;
+        const ownerNum = String(config.ownerNumber).replace(/[^0-9]/g, '');
+        const senderNum = senderJid.split('@')[0].replace(/[^0-9]/g, '');
+        const isOwner = senderNum === ownerNum || senderJid.includes(ownerNum) || msg.key.fromMe;
+        if (!isOwner) { await sock.sendMessage(jid, { text: '❌ Only the bot owner can use this command!' }); return; }
+
+        if (sub === 'start' || sub === 'restart') {
+            await sock.sendMessage(jid, { text: sub === 'restart' ? '🔄 Restarting numberverify tunnel... (waiting for it to fully connect, ~10s)' : '⏳ Starting numberverify tunnel... (waiting for it to fully connect, ~10s)' });
+            try {
+                const info = sub === 'restart' ? await numberverify.restart() : await numberverify.start();
+                const urlLine = info.url
+                    ? `🌐 *Base URL:* ${info.url}`
+                    : `🌐 *Base URL:* _not detected yet_ — open your tunnel hostname once in a browser, then run ${config.prefix}nverify status, or set it manually with ${config.prefix}nverify url <https://…>`;
+                await sock.sendMessage(jid, {
+                    text: `✅ *Numberverify tunnel ${sub === 'restart' ? 'restarted' : 'started'} & active!*\n\n` +
+                          `🔌 *Local port:* ${info.port} (your Cloudflare tunnel origin must point to http://127.0.0.1:${info.port})\n` +
+                          `📡 *Tunnel:* ${info.connected ? '🟢 connected' : '⚪ connecting'}\n` +
+                          `🔑 *API key:* \`${info.apiKey}\`\n${urlLine}\n\n` +
+                          `*Call:* GET ${info.url || '<base-url>'}/verify?group=<name>&number=<num>\n` +
+                          `Header: x-api-key: ${info.apiKey}`
+                });
+            } catch (e) {
+                await sock.sendMessage(jid, { text: `❌ *Failed to ${sub} tunnel:* ${e.message}` });
+            }
+            return;
+        }
+        if (sub === 'stop') {
+            await numberverify.stop();
+            await sock.sendMessage(jid, { text: '🛑 Numberverify tunnel stopped.' });
+            return;
+        }
+        if (sub === 'delete' || sub === 'destroy') {
+            await numberverify.destroy();
+            await sock.sendMessage(jid, { text: '🗑️ Numberverify stopped and config wiped (API key, URL, and all registered groups removed). A new API key will be generated next start.' });
+            return;
+        }
+        if (sub === 'list') {
+            const s = numberverify.status();
+            const names = Object.keys(s.groups);
+            const groupLines = names.length ? names.map((n, i) => `${i + 1}. ${n} — ${s.groups[n]}`).join('\n') : '(none)';
+            await sock.sendMessage(jid, {
+                text: `📋 *Numberverify*\n\n` +
+                      `• Server: ${s.running ? '🟢 running' : '⚪ stopped'} (port ${s.port})\n` +
+                      `• Tunnel: ${s.connected ? '🟢 connected' : '⚪ disconnected'}\n` +
+                      `• URL: ${s.url || '(not detected yet)'}\n\n` +
+                      `*Registered groups:*\n${groupLines}\n\n` +
+                      `${config.prefix}nverify restart | stop | delete`
+            });
+            return;
+        }
+        if (sub === 'status') {
+            const s = numberverify.status();
+            await sock.sendMessage(jid, {
+                text: `📊 *Numberverify status*\n\n` +
+                      `• Server: ${s.running ? '🟢 running' : '⚪ stopped'}\n` +
+                      `• Tunnel: ${s.connected ? '🟢 connected' : '⚪ disconnected'}\n` +
+                      `• Port: ${s.port}\n` +
+                      `• URL: ${s.url || '(not set)'}\n` +
+                      `• API key: \`${s.apiKey}\`\n` +
+                      `• Groups: ${Object.keys(s.groups).length} registered`
+            });
+            return;
+        }
+        if (sub === 'url') {
+            const u = args[1];
+            if (!u) return await sock.sendMessage(jid, { text: `❌ Usage: ${config.prefix}nverify url <https://your-tunnel.example.com>` });
+            const set = numberverify.setUrl(u);
+            await sock.sendMessage(jid, { text: `✅ Base URL set to ${set}` });
+            return;
+        }
+        if (sub === 'port') {
+            if (!args[1]) {
+                const cur = numberverify.status().port;
+                return await sock.sendMessage(jid, { text: `ℹ️ Current origin port: ${cur}\n\nUsage: ${config.prefix}nverify port <number> — must match your Cloudflare tunnel origin (e.g. ${config.prefix}nverify port 3000)` });
+            }
+            const res = numberverify.setPort(args[1]);
+            if (!res.ok) return await sock.sendMessage(jid, { text: `❌ ${res.error}` });
+            await sock.sendMessage(jid, { text: `✅ Origin port set to ${res.port}. Restart the tunnel for it to take effect (${config.prefix}nverify restart).` });
+            return;
+        }
+        if (sub === 'verify') {
+            // .nverify verify <name> <number>
+            const name = args[1];
+            const number = args[2];
+            if (!name || !number) return await sock.sendMessage(jid, { text: `❌ Usage: ${config.prefix}nverify verify <name> <number>` });
+            const gJid = numberverify.getGroupJid(name);
+            if (!gJid) return await sock.sendMessage(jid, { text: `❌ Unknown group '${name}'` });
+            try {
+                const exists = await numberverify.isNumberInGroup(sock, gJid, number);
+                await sock.sendMessage(jid, { text: exists
+                    ? `✅ ${number} *is* a member of *${name}*.`
+                    : `❌ ${number} is *not* a member of *${name}*.` });
+            } catch (e) {
+                await sock.sendMessage(jid, { text: `❌ Check failed: ${e.message}` });
+            }
+            return;
+        }
+
+        // bare .nverify -> usage help
+        await sock.sendMessage(jid, {
+            text: `🔐 *Numberverify usage*\n\n` +
+                  `In a group:\n${config.prefix}nverify add <name> — register this group\n` +
+                  `${config.prefix}nverify remove <name>\n${config.prefix}nverify list\n\n` +
+                  `In DM (owner):\n${config.prefix}nverify start — start tunnel + get URL/API key\n` +
+                  `${config.prefix}nverify restart — restart the tunnel\n` +
+                  `${config.prefix}nverify stop\n${config.prefix}nverify list — running state + groups\n` +
+                  `${config.prefix}nverify status\n${config.prefix}nverify delete — stop + wipe config\n` +
+                  `${config.prefix}nverify url <https://…>\n${config.prefix}nverify verify <name> <number>`
+        });
+    });
+
+    registerCommand('aza', 'Save/paste quick notes (e.g. account details). .aza save [tag], .aza list, .aza del <tag>', async (sock, msg, args) => {
+        const jid = msg.key.remoteJid;
+        const senderJid = msg.key.participant || msg.key.remoteJid;
+        const ownerNum = String(config.ownerNumber).replace(/[^0-9]/g, '');
+        const senderNum = senderJid.split('@')[0].replace(/[^0-9]/g, '');
+        const isOwner = senderNum === ownerNum || senderJid.includes(ownerNum) || msg.key.fromMe;
+
+        const sub = (args[0] || '').toLowerCase();
+
+        if (sub === 'save' || sub === 'add') {
+            if (!isOwner) { await sock.sendMessage(jid, { text: '❌ Only the bot owner can save notes.' }); return; }
+            // Optional tag as the next arg if it's a simple token; the rest is inline text.
+            let tag = '';
+            let rest = args.slice(1);
+            if (rest.length && /^[a-z0-9]+$/i.test(rest[0])) { tag = rest[0]; rest = rest.slice(1); }
+            let text = rest.join(' ').trim();
+            // If no inline text, use the quoted/replied message
+            if (!text) {
+                const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+                if (quoted) text = extractMessageText(quoted).trim();
+            }
+            if (!text) { await sock.sendMessage(jid, { text: `❌ Nothing to save. Reply to a message with ${config.prefix}aza save [tag], or ${config.prefix}aza save [tag] <text>.` }); return; }
+            const res = notes.saveNote(tag, text);
+            if (!res.ok) return await sock.sendMessage(jid, { text: `❌ ${res.error}` });
+            await sock.sendMessage(jid, { text: `✅ Saved note as \`${res.tag}\`.\n\nPaste it with ${config.prefix}${res.tag === 'main' ? 'aza' : 'aza' + res.tag}` });
+            return;
+        }
+
+        if (sub === 'list') {
+            const list = notes.listNotes();
+            if (!list.length) return await sock.sendMessage(jid, { text: `📋 No notes saved yet. Save one with ${config.prefix}aza save [tag] <text> (or reply to a message).` });
+            const lines = list.map((n, i) => {
+                const cmd = n.tag === 'main' ? `${config.prefix}aza` : `${config.prefix}aza${n.tag}`;
+                return `${i + 1}. *${n.tag}* → ${cmd}\n   _${n.preview || '(empty)'}_`;
+            }).join('\n');
+            await sock.sendMessage(jid, { text: `📋 *Saved notes*\n\n${lines}` });
+            return;
+        }
+
+        if (sub === 'del' || sub === 'delete' || sub === 'remove') {
+            if (!isOwner) { await sock.sendMessage(jid, { text: '❌ Only the bot owner can delete notes.' }); return; }
+            const res = notes.deleteNote(args[1] || 'main');
+            if (!res.ok) return await sock.sendMessage(jid, { text: `❌ ${res.error}` });
+            await sock.sendMessage(jid, { text: `🗑️ Deleted note \`${res.tag}\`.` });
+            return;
+        }
+
+        // bare .aza with no main note saved -> usage
+        await sock.sendMessage(jid, {
+            text: `🗒️ *Notes (.aza)*\n\n` +
+                  `• ${config.prefix}aza — paste the main note\n` +
+                  `• ${config.prefix}aza<tag> — paste a tagged note (e.g. ${config.prefix}aza2, ${config.prefix}azacrypto1)\n` +
+                  `• ${config.prefix}aza save [tag] <text> — save (or reply to a message)\n` +
+                  `• ${config.prefix}aza list — list all notes\n` +
+                  `• ${config.prefix}aza del <tag> — delete a note`
+        });
+    });
+
     registerCommand('uptime', 'Show bot uptime', async (sock, msg) => {
         const senderJid = msg.key.participant || msg.key.remoteJid;
         const normalizedOwner = String(config.ownerNumber).replace(/[^0-9]/g, '');
@@ -304,9 +524,28 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
         if (!isOwner) {
             return await sock.sendMessage(msg.key.remoteJid, { text: '❌ This command is restricted to the bot owner.' });
         }
-        const managed = system.isManagedByPM2();
-        const text = managed ? `✅ Managed by PM2 (pm_id=${process.env.pm_id})` : '❌ Not managed by PM2. Use npm run pm2 to start.';
-        await sock.sendMessage(msg.key.remoteJid, { text });
+        const res = await system.getPm2Status();
+        if (!res.ok) {
+            return await sock.sendMessage(msg.key.remoteJid, { text: `❌ PM2 status unavailable: ${res.error}` });
+        }
+        if (!res.managed) {
+            return await sock.sendMessage(msg.key.remoteJid, { text: '❌ Not managed by PM2 (no processes). Use npm run pm2 to start.' });
+        }
+        const lines = res.apps.map((a) => {
+            const icon = a.status === 'online' ? '🟢' : (a.status === 'stopped' ? '⚪' : '🔴');
+            return `${icon} *${a.name}*  (id ${a.id})\n` +
+                   `   • Status: ${a.status}\n` +
+                   `   • Restarts: ${a.restarts}\n` +
+                   `   • Uptime: ${system.formatPm2Uptime(a.uptime)}\n` +
+                   `   • CPU: ${a.cpu}%  |  Mem: ${a.memMB} MB\n` +
+                   (a.version ? `   • Version: ${a.version}\n` : '') +
+                   (a.execMode ? `   • Mode: ${a.execMode}\n` : '');
+        }).join('\n');
+        const nowProc = res.apps.find((a) => String(a.id) === String(process.env.pm_id)) || res.apps[0];
+        await sock.sendMessage(msg.key.remoteJid, {
+            text: `📊 *PM2 Status*\n\n${lines}\n` +
+                  `_This process: ${nowProc ? nowProc.name + ' (id ' + nowProc.id + ')' : 'n/a'}_`
+        });
     });
 
     registerCommand('restart', 'Restart bot', async (sock, msg) => {
@@ -537,6 +776,18 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
             // Start message scheduler
             try {
                 scheduler.startScheduler(sock);
+            } catch {}
+
+            // Auto-start numberverify tunnel if previously configured (survives bot restarts)
+            try {
+                if (numberverify.hasConfig() && !numberverify.isRunning()) {
+                    console.log('🚀 nverify: auto-starting tunnel (previously configured)...');
+                    numberverify.start().then(() => {
+                        console.log('✅ nverify: tunnel auto-started on boot.');
+                    }).catch((e) => {
+                        console.error('❌ nverify: auto-start failed:', e.message);
+                    });
+                }
             } catch {}
 
             // Track last notified commit to prevent duplicate notifications
@@ -856,6 +1107,8 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}pm2status
 │ ${config.prefix}warnlimit
 │ ${config.prefix}pp
+│ ${config.prefix}nverify
+│ ${config.prefix}aza
 ╰──────────────────────╯
 
 💡 ${config.prefix}help <command> for usage
@@ -3579,6 +3832,37 @@ ${config.prefix}setvar <key> <value>
             const commandName = args.shift().toLowerCase();
             console.log('🔍 Command name:', commandName);
             console.log('🔍 Command exists?', commands.has(commandName));
+
+            // ---- .aza note system (dynamic tags) ----
+            // Paste mode: .aza -> main note, .aza2/.azacrypto1/... -> tagged note.
+            // Notes are private account details -> only the owner can paste them.
+            if (commandName.startsWith('aza')) {
+                const senderJidForAza = msg.key.participant || msg.key.remoteJid;
+                const ownerNumForAza = String(config.ownerNumber).replace(/[^0-9]/g, '');
+                const senderNumForAza = senderJidForAza.split('@')[0].replace(/[^0-9]/g, '');
+                const isOwnerForAza = senderNumForAza === ownerNumForAza || senderJidForAza.includes(ownerNumForAza) || msg.key.fromMe;
+
+                const subword = (args[0] || '').toLowerCase();
+                const isManagement = commandName === 'aza' && ['save', 'add', 'list', 'del', 'delete', 'remove'].includes(subword);
+                if (!isManagement) {
+                    const tag = commandName === 'aza' ? '' : commandName.slice(3);
+                    const pasted = notes.getNote(tag);
+                    if (pasted !== null) {
+                        if (!isOwnerForAza) {
+                            await sock.sendMessage(msg.key.remoteJid, { text: '❌ Only the bot owner can access notes.' });
+                            return;
+                        }
+                        await sock.sendMessage(msg.key.remoteJid, { text: pasted });
+                        return;
+                    }
+                    if (commandName !== 'aza') {
+                        // Unknown tag like .azaxyz — nothing saved under it
+                        await sock.sendMessage(msg.key.remoteJid, { text: `❌ No note tagged '${notes.normalizeTag(tag)}'. Use ${config.prefix}aza list to see saved notes.` });
+                        return;
+                    }
+                    // bare .aza with no main note -> fall through to 'aza' command for help
+                }
+            }
 
             // Get sender number using permission system
             const senderNumber = getSenderNumber(msg);
