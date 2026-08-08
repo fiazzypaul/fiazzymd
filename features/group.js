@@ -228,9 +228,21 @@ ${inviteLink}
     const ownerBypass = isOwnerMsg(msg);
     if (!ownerBypass) { const admin = await isUserAdmin(sockInst, msg.key.remoteJid, msg.key.participant); if (!admin) { await sockInst.sendMessage(msg.key.remoteJid, { text: '❌ Only admins can use this command!' }); return; } }
     let targetJid = null;
-    if (msg.message?.extendedTextMessage?.contextInfo?.participant) targetJid = msg.message.extendedTextMessage.contextInfo.participant;
-    else if (args[0]) targetJid = `${args[0].replace(/[^0-9]/g, '')}@s.whatsapp.net`;
-    if (!targetJid) { await sockInst.sendMessage(msg.key.remoteJid, { text: '❌ Reply or provide a number to kick' }); return; }
+    const ctx = msg.message?.extendedTextMessage?.contextInfo;
+    if (ctx?.participant) targetJid = ctx.participant;
+    else if (ctx?.mentionedJid?.length) targetJid = ctx.mentionedJid[0];
+    else if (args[0]) { const num = args[0].replace(/[^0-9]/g, ''); if (num) targetJid = `${num}@s.whatsapp.net`; }
+    if (!targetJid) { await sockInst.sendMessage(msg.key.remoteJid, { text: '❌ Reply, tag, or provide a number to kick' }); return; }
+    // Resolve to the group's actual participant JID (handles @lid vs @s.whatsapp.net addressing)
+    try {
+      const meta = await sockInst.groupMetadata(msg.key.remoteJid);
+      const targetNum = String(targetJid).split('@')[0].replace(/[^0-9]/g, '');
+      const match = (meta.participants || []).find(p => {
+        const pn = String(p.id || '').split('@')[0].replace(/[^0-9]/g, '');
+        return p.id === targetJid || (targetNum && pn === targetNum) || (targetNum && String(p.id || '').includes(targetNum));
+      });
+      if (match) targetJid = match.id;
+    } catch {}
     try { await sockInst.groupParticipantsUpdate(msg.key.remoteJid, [targetJid], 'remove'); await sockInst.sendMessage(msg.key.remoteJid, { text: `✅ Removed @${targetJid.split('@')[0]}`, mentions: [targetJid] }); } catch (e) { await sockInst.sendMessage(msg.key.remoteJid, { text: `❌ Failed: ${e.message}` }); }
   });
 
