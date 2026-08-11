@@ -1,3 +1,4 @@
+
 require('dotenv').config();
 
 const { default: makeWASocket, DisconnectReason, useMultiFileAuthState, downloadMediaMessage, Browsers, fetchLatestBaileysVersion, jidNormalizedUser } = require('@whiskeysockets/baileys');
@@ -51,6 +52,7 @@ const mediafire = require('./lib/mediafire');
 const convertStickerToImage = require('./features/simage');
 const registerMediafireCommand = require('./features/mediafire');
 const registerAntiwordsCommand = require('./features/antiwords');
+const registerVcfCommand = require('./features/vcf');
 const { extractAudioToMp3, reverseMedia } = require('./lib/audio');
 const apk = require('./features/apk');
 const registerEmojimixCommand = require('./features/emojimix');
@@ -71,6 +73,7 @@ const numberverify = require('./features/numberverify');
 const lyrics = require('./features/lyrics');
 const shazam = require('./features/shazam');
 const spotify = require('./features/spotify');
+const names = require('./features/names');
 
 // Bot Configuration from .env
 const config = {
@@ -946,6 +949,7 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │ ${config.prefix}join
 │ ${config.prefix}inactive
 │ ${config.prefix}autoreact
+│ ${config.prefix}vcf
 ╰──────────────────────╯
 
 ╭──────────────────────╮
@@ -3143,6 +3147,20 @@ ${config.prefix}setvar <key> <value>
             if (connectedAtMs && tsMs && tsMs < (connectedAtMs - CONNECT_GRACE_MS)) return;
             try { presenceTargets.add(msg.key.remoteJid); } catch {}
 
+            // Capture the sender's display name (pushName) for the contact/name store.
+            // In groups, key.participant may be a LID and key.participantAlt the real
+            // phone JID (or vice-versa) — record both so .vcf can resolve names.
+            try {
+                if (!msg.key.fromMe && msg.pushName) {
+                    const a = msg.key.participant || msg.key.remoteJid;
+                    const b = msg.key.participantAlt;
+                    const parts = [a, b].filter(Boolean);
+                    const pnJid = parts.find(j => String(j).endsWith('@s.whatsapp.net'));
+                    const lidJid = parts.find(j => String(j).endsWith('@lid'));
+                    names.recordName(msg.pushName, { pnJid, lidJid });
+                }
+            } catch {}
+
             const preText = extractMessageText(msg.message).trim();
 
             // Check if sender is owner (to allow owner's non-command messages like game moves)
@@ -3896,6 +3914,24 @@ ${config.prefix}setvar <key> <value>
         }
     });
 
+    // Capture names from contact sync events (extra coverage beyond pushName).
+    const handleContacts = (list) => {
+        try {
+            for (const c of list || []) {
+                const nm = c.name || c.notify || c.verifiedName;
+                if (!nm) continue;
+                const id = c.id || c.jid;
+                if (!id) continue;
+                const pnJid = String(id).endsWith('@s.whatsapp.net') ? id : (c.phoneNumber && String(c.phoneNumber).endsWith('@s.whatsapp.net') ? c.phoneNumber : undefined);
+                const lidJid = String(id).endsWith('@lid') ? id : (c.lid && String(c.lid).endsWith('@lid') ? c.lid : undefined);
+                names.recordName(nm, { pnJid, lidJid });
+                if (pnJid && lidJid) { try { names.linkLidToNumber(lidJid, pnJid); } catch {} }
+            }
+        } catch {}
+    };
+    try { sock.ev.on('contacts.upsert', handleContacts); } catch {}
+    try { sock.ev.on('contacts.update', handleContacts); } catch {}
+
     sock.ev.on('group-participants.update', async (update) => {
         try {
             const { id, participants, action } = update;
@@ -4286,6 +4322,14 @@ ${config.prefix}setvar <key> <value>
     }
     catch (e) {
       console.error('❌ Failed to register antiwords command:', e && e.message ? e.message : e);
+    }
+
+    // Register vcf command
+    try {
+      registerVcfCommand({ registerCommand, config });
+    }
+    catch (e) {
+      console.error('❌ Failed to register vcf command:', e && e.message ? e.message : e);
     }
 
     // Register other commands
