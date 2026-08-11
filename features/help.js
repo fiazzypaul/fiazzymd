@@ -9,7 +9,7 @@ const registerHelpCommand = ({ sock, config, commands, registerCommand, CHANNEL_
                 '👥 Group': ['add', 'kick', 'kickall', 'kickgroup', 'promote', 'demote', 'tag', 'tagall', 'invite', 'mute', 'unmute', 'welcome', 'autostatus', 'warn', 'resetwarn', 'antilink', 'revoke', 'ginfo', 'join', 'inactive', 'autoreact'],
                 '🛠️ Tools': ['alive', 'weather', 'translate', 'textmaker', 'fancy', 'fancytext', 'emojimix', 'repo', 'getjid', 'savejid'],
                 '🎵 Audio': ['cut', 'bass', 'speed', 'lyrics', 'shazam'],
-                '👑 Owner': ['sudo', 'otplock', 'schedule', 'schedules', 'schedulecancel', 'pp', 'setvar', 'wapresence', 'nverify', 'aza']
+                '👑 Owner': ['sudo', 'otplock', 'schedule', 'schedules', 'schedulecancel', 'pp', 'setvar', 'wapresence', 'nverify', 'aza', 'vtu', 'vtug']
             };
 
             let helpText = `🤖 *${config.botName} Help*\n\n`;
@@ -110,6 +110,16 @@ const registerHelpCommand = ({ sock, config, commands, registerCommand, CHANNEL_
             }
             if (primary === 'savejid') {
                 const text = `📖 *${config.prefix}savejid*\n\nSave a name → JID mapping.\n\n*Usage:*\n- ${config.prefix}savejid <jid> <name>\n- Reply to a message that includes a JID and run: ${config.prefix}savejid <name>\n- ${config.prefix}savejid <name> (saves current chat JID)`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'vtu') {
+                const text = `📖 *${config.prefix}vtu* (owner only)\n\nBuy airtime & data through FIAZZY-VTU.\n\n*Setup (owner, in .env):*\n- VTU_API_KEY=your_api_key\n- VTU_PIN=your_pin\n\n*Interactive:*\n- ${config.prefix}vtu → opens the menu (shows wallet balance)\n- Reply *1* Airtime, *2* Data, *3* Refresh balance, *0* Exit\n- Follow the prompts: pick a plan/network → number → amount (airtime) → reply *y* to approve\n\n*CLI (airtime only):*\n- ${config.prefix}vtu <carrier> <number> <amount>\n- e.g. ${config.prefix}vtu mtn 09133961532 200 → review → reply *y*\n\n*Notes:*\n- Owner only\n- Successful/pending orders are logged to database/vtu_orders.jsonl\n- Clean receipt (Trans ID, product, number, amount, status). Pending is only shown if still pending after the 5s status check.`;
+                await sock.sendMessage(msg.key.remoteJid, { text });
+                return;
+            }
+            if (primary === 'vtug') {
+                const text = `📖 *${config.prefix}vtug* (owner only, groups)\n\nRun an FCFS airtime giveaway in a group.\n\n*Interactive:*\n- ${config.prefix}vtug → pick network → #winners → amount → review → reply *y* to post\n- At the amount step, enter a fixed amount, or a random pool: *<total> random*\n\n*CLI:*\n- ${config.prefix}vtug <carrier> <count> <amount>\n- e.g. ${config.prefix}vtug mtn 10 100 → 10 winners, ₦100 each\n- 🎲 Random pool: ${config.prefix}vtug <carrier> <count> <total> random\n- e.g. ${config.prefix}vtug mtn 10 2000 random → ₦2000 split into random amounts for 10 winners\n\n*Minimums (or it fails):*\n- MTN ≥ ₦10 per person\n- GLO / AIRTEL / 9MOBILE ≥ ₦100 per person\n\n*Control:*\n- ${config.prefix}vtug status\n- ${config.prefix}vtug cancel\n\n*How claiming works:*\n- The bot tags everyone and announces the giveaway\n- The first *<count>* people to reply with their number win (e.g. 09133961532 or 2349133961532 — 234 is stripped)\n- One claim per person; once full it stops accepting silently\n- Winners are paid one-by-one; a summary is posted at the end\n\n*Notes:*\n- Owner only, groups only\n- Balance is checked for the total pool before posting\n- Records saved to database/vtu_giveaways.jsonl`;
                 await sock.sendMessage(msg.key.remoteJid, { text });
                 return;
             }

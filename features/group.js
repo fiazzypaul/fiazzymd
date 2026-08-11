@@ -338,13 +338,83 @@ ${inviteLink}
     } catch (e) { await sockInst.sendMessage(msg.key.remoteJid, { text: `❌ Failed: ${e.message}` }); }
   });
 
-  registerCommand('tag', 'Tag all members with a message', async (sockInst, msg, args) => {
-    let tagMessage = args.join(' ').trim() || 'Tagged by admin';
-    if (!tagMessage && msg.message?.extendedTextMessage?.contextInfo?.quotedMessage) {
-      const quotedText = msg.message.extendedTextMessage.contextInfo.quotedMessage.conversation || msg.message.extendedTextMessage.contextInfo.quotedMessage.extendedTextMessage?.text;
-      tagMessage = quotedText || 'Tagged by admin';
+  registerCommand('tag', 'Tag all members (resend a replied message, or tag your text)', async (sockInst, msg, args) => {
+    const chatId = msg.key.remoteJid;
+    if (!isGroup(chatId)) { await sockInst.sendMessage(chatId, { text: '❌ This command is only for groups!' }); return; }
+
+    const providedText = args.join(' ').trim();
+    let mentions = [];
+    try {
+      const meta = await sockInst.groupMetadata(chatId);
+      mentions = meta.participants.map(p => p.id);
+    } catch (e) {
+      await sockInst.sendMessage(chatId, { text: `❌ Failed: ${e.message}` });
+      return;
     }
-    try { const meta = await sockInst.groupMetadata(msg.key.remoteJid); const participants = meta.participants.map(p => p.id); await sockInst.sendMessage(msg.key.remoteJid, { text: `📢 *${tagMessage}*`, mentions: participants }); } catch (e) { await sockInst.sendMessage(msg.key.remoteJid, { text: `❌ Failed: ${e.message}` }); }
+
+    // Unwrap the replied (quoted) message, if any
+    const ctx = msg.message?.extendedTextMessage?.contextInfo;
+    let quoted = ctx?.quotedMessage || null;
+    if (quoted?.ephemeralMessage) quoted = quoted.ephemeralMessage.message;
+    if (quoted?.viewOnceMessageV2) quoted = quoted.viewOnceMessageV2.message;
+    if (quoted?.viewOnceMessage) quoted = quoted.viewOnceMessage.message;
+
+    // 1) If the user typed text with the command, tag that text (even if replying)
+    if (providedText) {
+      await sockInst.sendMessage(chatId, { text: providedText, mentions });
+      return;
+    }
+
+    // 2) If replying to a message, RESEND its content as the tag (all mentioned)
+    if (quoted) {
+      try {
+        const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+        const pino = require('pino');
+        const dl = (m) => downloadMediaMessage({ message: m }, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+
+        if (quoted.conversation || quoted.extendedTextMessage?.text) {
+          const t = quoted.conversation || quoted.extendedTextMessage.text;
+          await sockInst.sendMessage(chatId, { text: t, mentions });
+          return;
+        }
+        if (quoted.imageMessage) {
+          const buffer = await dl(quoted);
+          await sockInst.sendMessage(chatId, { image: buffer, caption: quoted.imageMessage.caption || '', mentions });
+          return;
+        }
+        if (quoted.videoMessage) {
+          const buffer = await dl(quoted);
+          await sockInst.sendMessage(chatId, { video: buffer, caption: quoted.videoMessage.caption || '', mentions });
+          return;
+        }
+        if (quoted.stickerMessage) {
+          const buffer = await dl(quoted);
+          await sockInst.sendMessage(chatId, { sticker: buffer });
+          await sockInst.sendMessage(chatId, { text: '📢', mentions });
+          return;
+        }
+        if (quoted.audioMessage) {
+          const buffer = await dl(quoted);
+          await sockInst.sendMessage(chatId, { audio: buffer, mimetype: quoted.audioMessage.mimetype || 'audio/mpeg', ptt: !!quoted.audioMessage.ptt });
+          await sockInst.sendMessage(chatId, { text: '📢', mentions });
+          return;
+        }
+        if (quoted.documentMessage) {
+          const buffer = await dl(quoted);
+          await sockInst.sendMessage(chatId, { document: buffer, mimetype: quoted.documentMessage.mimetype || 'application/octet-stream', fileName: quoted.documentMessage.fileName || 'file', caption: quoted.documentMessage.caption || '', mentions });
+          return;
+        }
+        // Unknown type → fall back to forwarding the raw message with mentions
+        await sockInst.sendMessage(chatId, { forward: { key: { remoteJid: chatId, participant: ctx.participant, id: ctx.stanzaId, fromMe: false }, message: quoted }, mentions });
+        return;
+      } catch (e) {
+        await sockInst.sendMessage(chatId, { text: `❌ Failed to resend tagged message: ${e.message}` });
+        return;
+      }
+    }
+
+    // 3) Nothing provided and nothing replied → usage hint
+    await sockInst.sendMessage(chatId, { text: `💡 Usage: reply to a message with ${config.prefix}tag to resend it to everyone, or ${config.prefix}tag <your message>` });
   });
 
   registerCommand('tagall', 'List all members with tags', async (sockInst, msg) => {

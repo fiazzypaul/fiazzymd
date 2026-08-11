@@ -74,6 +74,8 @@ const lyrics = require('./features/lyrics');
 const shazam = require('./features/shazam');
 const spotify = require('./features/spotify');
 const names = require('./features/names');
+const registerVtuCommand = require('./features/vtu');
+const registerVtuGiveawayCommand = require('./features/vtugiveaway');
 
 // Bot Configuration from .env
 const config = {
@@ -989,6 +991,8 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
 │  🧪 *TEST FEATURES*  │
 ╰──────────────────────╯
 │ ${config.prefix}otplock
+│ ${config.prefix}vtu
+│ ${config.prefix}vtug
 ╰──────────────────────╯
 
 ╭──────────────────────╮
@@ -1538,17 +1542,75 @@ ${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
         }
     });
 
-    registerCommand('block', 'Block user in DM', async (sock, msg) => {
-        if (Permissions.isGroup(msg.key.remoteJid)) {
-            await sock.sendMessage(msg.key.remoteJid, { text: '❌ This command is only for DMs!' });
+    registerCommand('block', 'Block a user (DM chat, replied/tagged user, or number)', async (sock, msg, args) => {
+        const chatId = msg.key.remoteJid;
+        const ctx = msg.message?.extendedTextMessage?.contextInfo;
+        const isPn = (j) => typeof j === 'string' && j.endsWith('@s.whatsapp.net');
+        const isLid = (j) => typeof j === 'string' && j.endsWith('@lid');
+
+        // Gather every candidate address we might have for the target.
+        // Baileys 7 provides the real phone JID in *Alt fields when the primary
+        // address is a LID, so we collect both and prefer a real PN.
+        const candidates = [];
+        if (args && args[0]) {
+            const num = String(args[0]).replace(/[^0-9]/g, '');
+            if (num) candidates.push(`${num}@s.whatsapp.net`);
+        }
+        if (ctx?.mentionedJid?.length) candidates.push(...ctx.mentionedJid);
+        if (ctx?.participant) candidates.push(ctx.participant);
+        if (ctx?.participantAlt) candidates.push(ctx.participantAlt);
+        if (!Permissions.isGroup(chatId)) {
+            candidates.push(chatId);
+            if (msg.key.remoteJidAlt) candidates.push(msg.key.remoteJidAlt);
+        }
+
+        if (!candidates.length) {
+            await sock.sendMessage(chatId, { text: '❌ Reply to / tag the user or pass a number: .block <number>' });
             return;
         }
+
+        // Build BOTH addressings. WhatsApp's blocklist service in the LID era
+        // often keys by @lid, so a valid PN alone can still 400. We therefore
+        // try the LID first, then the PN, and succeed on whichever is accepted.
+        let pnJid = candidates.find(isPn) || null;
+        let lidJid = candidates.find(isLid) || null;
+
+        const store = sock?.signalRepository?.lidMapping;
         try {
-            await sock.sendMessage(msg.key.remoteJid, { text: '⛔ Blocking this chat...' });
-            await sock.updateBlockStatus(msg.key.remoteJid, 'block');
-        } catch (error) {
-            await sock.sendMessage(msg.key.remoteJid, { text: `❌ Failed to block: ${error.message}` });
+            if (!lidJid && pnJid && store && typeof store.getLIDForPN === 'function') {
+                const lid = await store.getLIDForPN(pnJid);
+                if (isLid(lid)) lidJid = lid;
+            }
+            if (!pnJid && lidJid && store && typeof store.getPNForLID === 'function') {
+                const pn = await store.getPNForLID(lidJid);
+                if (isPn(pn)) pnJid = pn;
+            }
+        } catch {}
+
+        // Order of attempts: LID first (current WhatsApp expectation), then PN.
+        const attempts = [];
+        if (lidJid) attempts.push(lidJid);
+        if (pnJid) { try { attempts.push(jidNormalizedUser(pnJid)); } catch { attempts.push(pnJid); } }
+        // de-dupe
+        const tryList = [...new Set(attempts)];
+
+        if (!tryList.length) {
+            await sock.sendMessage(chatId, { text: '❌ Could not resolve this user to block. Reply to a message from them, or use .block <number>.' });
+            return;
         }
+
+        const label = (pnJid || lidJid).split('@')[0];
+        let lastErr = null;
+        for (const jid of tryList) {
+            try {
+                await sock.updateBlockStatus(jid, 'block');
+                await sock.sendMessage(chatId, { text: `⛔ Blocked @${label}`, mentions: [pnJid || jid] });
+                return;
+            } catch (e) {
+                lastErr = e;
+            }
+        }
+        await sock.sendMessage(chatId, { text: `❌ Failed to block @${label}: ${lastErr ? lastErr.message : 'unknown error'}`, mentions: [pnJid || tryList[0]] });
     });
 
     registerCommand('autoviewonce', 'Toggle auto-open of view-once media globally', async (sock, msg, args) => {
@@ -3478,6 +3540,30 @@ ${config.prefix}setvar <key> <value>
             const userId = msg.key.participant || msg.key.remoteJid;
             const chatId = msg.key.remoteJid;
 
+            // VTU interactive session (owner only) — consume menu replies before
+            // prefix/command processing. Only active while a .vtu menu is open,
+            // and only for non-prefixed messages so commands still work.
+            try {
+                if (!messageText.startsWith(config.prefix) && registerVtuCommand.hasSession(chatId)) {
+                    const consumed = await registerVtuCommand.handleSession(sock, msg, messageText, config);
+                    if (consumed) return;
+                }
+            } catch (vtuErr) {
+                console.error('❌ VTU session error:', vtuErr.message);
+            }
+
+            // VTU giveaway (groups): owner setup steps + FCFS claim collection.
+            // Runs for ALL senders (claims come from anyone), only consumes when
+            // a giveaway is being set up or is collecting, and skips commands.
+            try {
+                if (!messageText.startsWith(config.prefix) && registerVtuGiveawayCommand.hasActivity(chatId)) {
+                    const consumed = await registerVtuGiveawayCommand.handleGroupMessage(sock, msg, messageText, config);
+                    if (consumed) return;
+                }
+            } catch (vtugErr) {
+                console.error('❌ VTU giveaway error:', vtugErr.message);
+            }
+
             // Check for emojimix sticker session (before prefix and command processing)
             try {
                 const storageKeyEmojiMix = `${chatId}:${userId}`;
@@ -4330,6 +4416,22 @@ ${config.prefix}setvar <key> <value>
     }
     catch (e) {
       console.error('❌ Failed to register vcf command:', e && e.message ? e.message : e);
+    }
+
+    // Register vtu command (owner only)
+    try {
+      registerVtuCommand({ registerCommand, config });
+    }
+    catch (e) {
+      console.error('❌ Failed to register vtu command:', e && e.message ? e.message : e);
+    }
+
+    // Register vtug giveaway command (owner only, groups)
+    try {
+      registerVtuGiveawayCommand({ registerCommand, config });
+    }
+    catch (e) {
+      console.error('❌ Failed to register vtug command:', e && e.message ? e.message : e);
     }
 
     // Register other commands
