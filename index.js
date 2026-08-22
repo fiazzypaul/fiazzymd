@@ -2041,7 +2041,9 @@ ${config.prefix}setvar <key> <value>
                 await sock.sendMessage(chatId, { text: `🎬 *DOWNLOADING MP4*\n\nDownloading this video at best available quality` });
 
                 const downloadData = await ytvideo.getMp4DownloadUrl(query);
-                const videoFile = await ytvideo.downloadFile(downloadData.url, downloadData.title || 'YouTube Video', '.mp4');
+                const videoFile = await ytvideo.downloadFile(downloadData.url, downloadData.title || 'YouTube Video', '.mp4', {
+                     mimeType: downloadData.format?.mimeType
+                 });
 
                 await sock.sendMessage(chatId, {
                     video: { url: videoFile.filePath },
@@ -2798,7 +2800,10 @@ ${config.prefix}setvar <key> <value>
                 await sock.sendMessage(chatId, { text: `🎬 *DOWNLOADING MP3*\n\nDownloading this song at best available quality` });
 
                 const downloadData = await ytvideo.getMp3DownloadUrl(q);
-                const audioFile = await ytvideo.downloadFile(downloadData.download_url, downloadData.title || 'YouTube Audio');
+                const audioFile = await ytvideo.downloadFile(downloadData.download_url, downloadData.title || 'YouTube Audio', '.mp3', {
+                    extractAudio: downloadData.needsAudioExtraction,
+                    mimeType: downloadData.format?.mimeType
+                });
 
                 await sock.sendMessage(chatId, {
                     audio: { url: audioFile.filePath },
@@ -3612,7 +3617,7 @@ ${config.prefix}setvar <key> <value>
                             text: `🎵 *DOWNLOADING SONG*\n\n📝 Title: ${result.title}\n⏳ Please wait...`
                         });
 
-                        const audioData = await songs.downloadSong(result.audio.download_url, result.title);
+                        const audioData = await songs.downloadSong(result, result.title);
 
                         // Send the audio file
                         await sock.sendMessage(chatId, {
@@ -3739,7 +3744,9 @@ ${config.prefix}setvar <key> <value>
                             });
 
                             const downloadData = await ytvideo.getMp4DownloadUrl(selected.url);
-                            const videoFile = await ytvideo.downloadFile(downloadData.url, downloadData.title || selected.title, '.mp4');
+                            const videoFile = await ytvideo.downloadFile(downloadData.url, downloadData.title || selected.title, '.mp4', {
+                                 mimeType: downloadData.format?.mimeType
+                             });
 
                             await sock.sendMessage(chatId, {
                                 video: { url: videoFile.filePath },
@@ -3755,7 +3762,10 @@ ${config.prefix}setvar <key> <value>
                             });
 
                             const downloadData = await ytvideo.getMp3DownloadUrl(selected.url);
-                            const audioFile = await ytvideo.downloadFile(downloadData.download_url, downloadData.title || selected.title);
+                            const audioFile = await ytvideo.downloadFile(downloadData.download_url, downloadData.title || selected.title, '.mp3', {
+                                extractAudio: downloadData.needsAudioExtraction,
+                                mimeType: downloadData.format?.mimeType
+                            });
 
                             await sock.sendMessage(chatId, {
                                 audio: { url: audioFile.filePath },

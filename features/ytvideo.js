@@ -2,6 +2,8 @@ const axios = require('axios');
 const fs = require('fs');
 const fsPromises = require('fs/promises');
 const path = require('path');
+const { spawn } = require('child_process');
+const ffmpegPath = require('@ffmpeg-installer/ffmpeg').path;
 
 // UA for API requests
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1';
@@ -47,38 +49,114 @@ async function searchYouTube(query) {
     }
 }
 
+const RAPID_DOWNLOAD_API = 'https://apis.davidcyril.name.ng/download/ytdl-rapid';
+
 /**
- * Get MP3 download URL from David Cyril API
+ * Get a direct download URL from David Cyril's ytdl-rapid response.
+ * The API exposes separate adaptive audio/video formats. For MP3, prefer
+ * audio, but return the best video stream when audio is unavailable so it
+ * can be extracted locally.
  * @param {string} videoUrl - YouTube video URL
- * @returns {Promise<Object>} Download data
+ * @param {'audio'|'video'} mediaType - Requested media type
+ * @returns {Promise<Object>} Download data compatible with existing callers
  */
-async function getMp3DownloadUrl(videoUrl) {
-    const url = `https://apis.davidcyril.name.ng/youtube/mp3?url=${encodeURIComponent(videoUrl)}&apikey=`;
+async function getRapidDownload(videoUrl, mediaType) {
     try {
-        const response = await axios.get(url, AXIOS_DEFAULTS);
-        if (response.data && (response.data.status || response.data.success) && response.data.result) {
-            return response.data.result;
+        const response = await axios.get(RAPID_DOWNLOAD_API, {
+            ...AXIOS_DEFAULTS,
+            params: { url: videoUrl }
+        });
+        const payload = response.data;
+        const data = payload && payload.data;
+        const formats = Array.isArray(data?.adaptiveFormats)
+            ? data.adaptiveFormats
+            : Array.isArray(data?.formats) ? data.formats : [];
+
+        if (!payload?.success || !data) {
+            throw new Error('No usable download format returned by API');
         }
-        throw new Error('Failed to get download URL');
+
+        const audioCandidates = formats.filter((format) => {
+            const mimeType = String(format?.mimeType || '').toLowerCase();
+            return typeof format?.url === 'string' && format.url && mimeType.startsWith('audio/');
+        });
+        const videoCandidates = formats.filter((format) => {
+            const mimeType = String(format?.mimeType || '').toLowerCase();
+            return typeof format?.url === 'string' && format.url && mimeType.startsWith('video/');
+        });
+        const candidates = mediaType === 'audio' && audioCandidates.length > 0
+            ? audioCandidates
+            : mediaType === 'audio' ? videoCandidates : videoCandidates;
+
+        if (candidates.length === 0) {
+            throw new Error('No usable download format returned by API');
+        }
+
+        const selected = candidates.reduce((best, format) => {
+            const bestScore = mediaType === 'audio' && audioCandidates.length > 0
+                ? (best.bitrate || best.averageBitrate || 0)
+                : ((best.height || 0) * 1000000) + (best.width || 0) + (best.bitrate || best.averageBitrate || 0);
+            const formatScore = mediaType === 'audio' && audioCandidates.length > 0
+                ? (format.bitrate || format.averageBitrate || 0)
+                : ((format.height || 0) * 1000000) + (format.width || 0) + (format.bitrate || format.averageBitrate || 0);
+            return formatScore > bestScore ? format : best;
+        }, candidates[0]);
+
+        return {
+            url: selected.url,
+            download_url: selected.url,
+            title: data.title || 'YouTube Download',
+            format: selected,
+            needsAudioExtraction: mediaType === 'audio' && audioCandidates.length === 0
+        };
     } catch (error) {
-        console.error('David Cyril MP3 API error:', error.message);
-        throw new Error('Failed to get MP3 download link');
+        console.error(`David Cyril ytdl-rapid ${mediaType} API error:`, error.message);
+        throw new Error(`Failed to get ${mediaType === 'audio' ? 'MP3' : 'MP4'} download link`);
     }
 }
 
 /**
- * Download file from direct URL
- * @param {string} url - Direct download URL
- * @param {string} title - File title
- * @param {string} ext - File extension (default .mp3)
- * @returns {Promise<Object>} { filePath, title, cleanup }
+ * Get MP3 download URL from David Cyril's ytdl-rapid API.
+ * @param {string} videoUrl - YouTube video URL
+ * @returns {Promise<Object>} Download data
  */
-async function downloadFile(url, title, ext = '.mp3') {
+async function getMp3DownloadUrl(videoUrl) {
+    return getRapidDownload(videoUrl, 'audio');
+}
+
+
+async function extractAudioToMp3(inputPath, title) {
+    const outputPath = path.join(downloadsDir, `${title.replace(/[^\w\s-]/g, '').trim().substring(0, 100) || 'audio'}_${Date.now()}.mp3`);
+
+    await new Promise((resolve, reject) => {
+        const process = spawn(ffmpegPath, ['-y', '-i', inputPath, '-vn', '-acodec', 'libmp3lame', '-q:a', '2', outputPath], { windowsHide: true });
+        let errorOutput = '';
+        process.stderr.on('data', (chunk) => { errorOutput += chunk.toString(); });
+        process.on('error', reject);
+        process.on('close', (code) => code === 0 ? resolve() : reject(new Error(errorOutput.trim() || `FFmpeg exited with code ${code}`)));
+    });
+
+    await fsPromises.unlink(inputPath).catch(() => {});
+    return {
+        filePath: outputPath,
+        title,
+        cleanup: async () => fsPromises.unlink(outputPath).catch(() => {})
+    };
+}
+
+/**
+ * Download a direct URL and optionally extract audio from a video-only stream.
+ */
+async function downloadFile(url, title, ext = '.mp3', options = {}) {
     try {
         const safeTitle = title.replace(/[^\w\s-]/g, '').trim().substring(0, 100) || 'file';
         const timestamp = Date.now();
         const filename = `${safeTitle}_${timestamp}${ext}`;
         const filePath = path.join(downloadsDir, filename);
+
+        const sourceExt = String(options.mimeType || '').includes('webm') ? '.webm' : '.mp4';
+        const sourcePath = path.join(downloadsDir, `${safeTitle}_${timestamp}${sourceExt}`);
+        const targetPath = options.extractAudio ? sourcePath : filePath;
 
         const response = await axios.get(url, {
             responseType: 'stream',
@@ -90,13 +168,17 @@ async function downloadFile(url, title, ext = '.mp3') {
             }
         });
 
-        const writer = fs.createWriteStream(filePath);
+        const writer = fs.createWriteStream(targetPath);
         response.data.pipe(writer);
 
         await new Promise((resolve, reject) => {
             writer.on('finish', resolve);
             writer.on('error', reject);
         });
+
+        if (options.extractAudio) {
+            return extractAudioToMp3(sourcePath, title);
+        }
 
         return {
             filePath: filePath,
@@ -181,17 +263,7 @@ function formatSearchResults(results, query) {
  * @returns {Promise<Object>} Download data
  */
 async function getMp4DownloadUrl(videoUrl) {
-    const url = `https://apis.davidcyril.name.ng/youtube/mp4?url=${encodeURIComponent(videoUrl)}&apikey=`;
-    try {
-        const response = await axios.get(url, AXIOS_DEFAULTS);
-        if (response.data && (response.data.status || response.data.success) && response.data.result) {
-            return response.data.result;
-        }
-        throw new Error('Failed to get video download URL');
-    } catch (error) {
-        console.error('David Cyril MP4 API error:', error.message);
-        throw new Error('Failed to get MP4 download link');
-    }
+    return getRapidDownload(videoUrl, 'video');
 }
 
 module.exports = {
