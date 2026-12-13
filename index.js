@@ -457,6 +457,18 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
         const isOwner = senderNum === ownerNum || senderJid.includes(ownerNum) || msg.key.fromMe;
         if (!isOwner) { await sock.sendMessage(jid, { text: '❌ Only the bot owner can use this command!' }); return; }
 
+        if (sub === 'start' && numberverify.isRunning()) {
+            const s = numberverify.status();
+            await sock.sendMessage(jid, {
+                text: `ℹ️ *Numberverify is already running.*\n\n` +
+                      `• Server: 🟢 running (port ${s.port})\n` +
+                      `• Tunnel: ${s.connected ? '🟢 connected' : '⚪ connecting'}\n` +
+                      `• URL: ${s.url || '(not set)'}\n\n` +
+                      `Use ${config.prefix}nverify restart to restart it, or ${config.prefix}nverify stop to stop it.`
+            });
+            return;
+        }
+
         if (sub === 'start' || sub === 'restart') {
             await sock.sendMessage(jid, { text: sub === 'restart' ? '🔄 Restarting numberverify tunnel... (waiting for it to fully connect, ~10s)' : '⏳ Starting numberverify tunnel... (waiting for it to fully connect, ~10s)' });
             try {
@@ -931,9 +943,15 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
                 scheduler.startScheduler(sock);
             } catch {}
 
-            // Auto-start numberverify tunnel if previously configured (survives bot restarts)
+            // Numberverify tunnel auto-start is opt-in (NVERIFY_AUTOSTART=true).
+            // Default is OFF so the tunnel only runs when you explicitly use .nverify start.
             try {
-                if (numberverify.hasConfig() && !numberverify.isRunning()) {
+                const nverifyAutoStart = String(process.env.NVERIFY_AUTOSTART || 'false').toLowerCase() === 'true';
+                if (!nverifyAutoStart) {
+                    if (numberverify.hasConfig()) {
+                        console.log('ℹ️ nverify: auto-start disabled (NVERIFY_AUTOSTART=false). Use .nverify start when needed.');
+                    }
+                } else if (numberverify.hasConfig() && !numberverify.isRunning()) {
                     console.log('🚀 nverify: auto-starting tunnel (previously configured)...');
                     numberverify.start().then(() => {
                         console.log('✅ nverify: tunnel auto-started on boot.');
