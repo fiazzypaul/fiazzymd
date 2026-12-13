@@ -27,7 +27,11 @@ async function getSetupEnv() {
   const existing = fs.readdirSync(sessionsDir)
     .filter(d => {
       const p = path.join(sessionsDir, d);
-      try { return fs.statSync(p).isDirectory() && fs.existsSync(path.join(p, 'creds.json')); } catch { return false; }
+      try {
+        if (!fs.statSync(p).isDirectory()) return false;
+        const creds = JSON.parse(fs.readFileSync(path.join(p, 'creds.json'), 'utf8'));
+        return !!(creds && creds.registered === true);
+      } catch { return false; }
     });
   if (existing.length > 0) {
     return { SESSION_NAME: existing[0], AUTH_METHOD: 'qr' };

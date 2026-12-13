@@ -11,6 +11,10 @@ node_modules/
 # Environment variables
 .env
 
+# Additional Baileys credentials (never commit)
+auth/
+auth/creds.json
+
 # Logs
 *.log
 
@@ -39,3 +43,6 @@ temp/
 tmp/
 /data/
 scripts/
+
+# Local pairing/test helpers (never ship)
+bin/pair-*.js

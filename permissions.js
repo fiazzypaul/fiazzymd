@@ -2,7 +2,7 @@ module.exports = (config) => {
   const groupAdminCommands = new Set(['add', 'kick', 'kickall', 'promote', 'demote', 'mute', 'unmute', 'warn', 'antilink', 'warnlimit', 'tag', 'tagall', 'resetwarn', 'welcome', 'del', 'gpp', 'inactive', 'autoreact', 'vcf']);
   const groupOnlyCommands = new Set(['add', 'kick', 'kickall', 'promote', 'demote', 'mute', 'unmute', 'tag', 'tagall', 'warn', 'antilink', 'warnlimit', 'resetwarn', 'welcome', 'del', 'gpp', 'left', 'inactive', 'vcf']);
   const generalCommands = new Set(['menu', 'ping', 'help', 'session', 'vv', 'vv2', 'sticker', 'sticker2', 'img', 'movie', 'anime', 'alive', 'ttt', 'wcg', 'song', 'ytvideo', 'tiktok', 'yts', 'mediafire', 'apk', 'mp3', 'reverse', 'metallic', 'fire', 'neon', 'glitch', 'matrix', 'thunder', 'ice', 'snow', 'purple', 'devil', 'hacker', 'light', 'impressive', 'leaves', 'sand', 'blackpink', '1917', 'arena', 'wings', 'christmas1', 'christmas2', 'frost', 'deadpool', 'dbz', 'naruto', 'pixelglitch', 'arrow', 'kill', 'hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat', 'goon1', 'goon2']);
-  const varCommands = new Set(['autoviewonce', 'setvar', 'mode', 'prefix', 'ownernumber', 'seevar', 'antidelete', 'wapresence', 'left', 'setsudo', 'delsudo', 'seesudo', 'otplock', 'pm2status', 'warnlimit', 'pp', 'nverify']); // Commands that modify global .env settings / are owner-only
+  const varCommands = new Set(['autoviewonce', 'setvar', 'mode', 'prefix', 'ownernumber', 'seevar', 'antidelete', 'wapresence', 'left', 'setsudo', 'delsudo', 'seesudo', 'sudo', 'otplock', 'pm2status', 'warnlimit', 'pp', 'nverify']); // Commands that modify global .env settings / are owner-only
 
   const isGroup = (jid) => jid.endsWith('@g.us');
 

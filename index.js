@@ -1,7 +1,7 @@
 
 require('dotenv').config();
 
-const { default: makeWASocket, DisconnectReason, useMultiFileAuthState, downloadMediaMessage, Browsers, fetchLatestBaileysVersion, jidNormalizedUser } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, DisconnectReason, useMultiFileAuthState, downloadMediaMessage, Browsers, fetchLatestBaileysVersion, fetchLatestWaWebVersion, jidNormalizedUser } = require('@whiskeysockets/baileys');
 const qrcode = require('qrcode-terminal');
 const pino = require('pino');
 const readline = require('readline');
@@ -37,7 +37,6 @@ const { searchAnime, getTopAnime, getSeasonalAnime, getRandomAnime, formatAnimeR
 const anime2 = require('./features/anime2');
 const presence = require('./features/presence');
 const alive = require('./features/alive');
-const ytsFeature = require('./features/yts');
 const scheduler = require('./features/scheduler');
 const { updateGroupProfilePicture } = require('./features/gpp');
 const tictactoe = require('./features/tictactoe');
@@ -134,6 +133,46 @@ const commands = new Map();
 const muteTimers = new Map();
 const autoViewOnceChats = new Set();
 const messageStore = new Map();
+
+// Bounded message cache — prevents unbounded growth (and the slowdown that comes
+// with it) on long-running sessions. Entries expire after 30 minutes and the
+// cache is hard-capped, evicting the oldest entry first.
+const messageStoreTs = new Map();
+const MESSAGE_STORE_MAX = 2000;
+const MESSAGE_STORE_TTL_MS = 30 * 60 * 1000;
+
+function rememberMessage(key, message) {
+    if (messageStore.has(key)) messageStore.delete(key); // refresh recency
+    messageStore.set(key, message);
+    messageStoreTs.set(key, Date.now());
+    if (messageStore.size > MESSAGE_STORE_MAX) {
+        const oldest = messageStore.keys().next().value;
+        if (oldest !== undefined) {
+            messageStore.delete(oldest);
+            messageStoreTs.delete(oldest);
+        }
+    }
+}
+
+function pruneMessageStore() {
+    const now = Date.now();
+    for (const [key, ts] of messageStoreTs) {
+        if (now - ts > MESSAGE_STORE_TTL_MS) {
+            messageStoreTs.delete(key);
+            messageStore.delete(key);
+        }
+    }
+    while (messageStore.size > MESSAGE_STORE_MAX) {
+        const oldest = messageStore.keys().next().value;
+        if (oldest === undefined) break;
+        messageStore.delete(oldest);
+        messageStoreTs.delete(oldest);
+    }
+}
+
+const messageStoreSweeper = setInterval(pruneMessageStore, 5 * 60 * 1000);
+if (typeof messageStoreSweeper.unref === 'function') messageStoreSweeper.unref();
+
 const antiLinkSettings = new Map();
 const warnLimits = new Map();
 const warnCounts = new Map();
@@ -177,6 +216,17 @@ function registerCommand(name, description, handler) {
     commands.set(name, { description, handler });
 }
 
+// A session folder is only reusable after Baileys has actually registered it.
+// Failed/partial pairings leave a creds.json behind with registered:false.
+function sessionHasRegistration(sessionPath) {
+    try {
+        const creds = JSON.parse(fs.readFileSync(path.join(sessionPath, 'creds.json'), 'utf8'));
+        return !!(creds && creds.registered === true);
+    } catch {
+        return false;
+    }
+}
+
 // Session Manager
 class SessionManager {
     constructor() {
@@ -200,7 +250,7 @@ class SessionManager {
             this.sessions = dirs.filter(dir => {
                 const sessionPath = path.join(this.sessionsDir, dir);
                 return fs.statSync(sessionPath).isDirectory() &&
-                       fs.existsSync(path.join(sessionPath, 'creds.json'));
+                       sessionHasRegistration(sessionPath);
             });
         } catch (error) {
             console.error('Error loading sessions:', error.message);
@@ -273,13 +323,73 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 
 async function connectToWhatsApp(usePairingCode, sessionPath) {
     const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
-    const { version } = await fetchLatestBaileysVersion();
+
+    // Prefer the live WhatsApp Web version; fall back to the Baileys default.
+    let version;
+    try {
+        if (typeof fetchLatestWaWebVersion === 'function') {
+            ({ version } = await fetchLatestWaWebVersion());
+        } else {
+            ({ version } = await fetchLatestBaileysVersion());
+        }
+    } catch (versionErr) {
+        console.log('⚠️ Could not fetch latest WhatsApp Web version, using Baileys default:', versionErr.message);
+        ({ version } = await fetchLatestBaileysVersion());
+    }
+    console.log('🧭 WhatsApp Web version:', Array.isArray(version) ? version.join('.') : version);
+
+    // WhatsApp has been tightening View-Once delivery to web-class companions.
+    // Pairing as an Android companion often restores full view-once payloads.
+    // Opt-in (WA_BROWSER=android) because switching profiles needs a fresh pairing.
+    // Android companion profile: [os, platform, version]. WhatsApp rejects
+    // Android link attempts that carry an empty version string, so always build
+    // a complete tuple. Pairing as Android can restore View-Once payloads that
+    // web-class companions no longer receive. Requires a fresh pairing.
+    const browserProfile = (() => {
+        const pref = String(process.env.WA_BROWSER || '').toLowerCase().trim();
+        const androidBrowser = String(process.env.WA_ANDROID_BROWSER || 'Chrome').trim() || 'Chrome';
+        const androidVersion = String(process.env.WA_ANDROID_VERSION || '14').trim() || '14';
+        // Raw override, order matches Baileys: "os,platform,version"
+        const rawTuple = String(process.env.WA_BROWSER_TUPLE || '').trim();
+        if (rawTuple) {
+            const parts = rawTuple.split(',').map((s) => s.trim());
+            if (parts.length >= 2) return [parts[0], parts[1], parts[2] || ''];
+        }
+        try {
+            if (pref === 'android13' || pref === 'android-13') {
+                // Exact remediation tuple for view-once delivery.
+                if (typeof Browsers.android === 'function') return Browsers.android('13');
+                return ['13', 'Android', ''];
+            }
+            if (pref === 'android-helper' || pref === 'android_native') {
+                // Exactly Browsers.android(WA_ANDROID_VERSION) => [version, 'Android', ''].
+                if (typeof Browsers.android === 'function') return Browsers.android(androidVersion);
+                return [androidVersion, 'Android', ''];
+            }
+            if (pref === 'android') {
+                // Full 3-element tuple with a non-empty version.
+                return [androidBrowser, 'Android', androidVersion];
+            }
+            if (pref === 'ubuntu') return Browsers.ubuntu('Chrome');
+            if (pref === 'mac' || pref === 'macos') return Browsers.macOS('Chrome');
+            if (pref === 'windows') return Browsers.windows('Chrome');
+            if (pref === 'baileys') return Browsers.baileys('Chrome');
+        } catch {}
+        return Browsers.appropriate('Chrome');
+    })();
+
+    const isAndroidProfile = !!(browserProfile[1] && String(browserProfile[1]).toLowerCase().includes('android'));
+    const profileLabel = (String(process.env.WA_BROWSER || '').toLowerCase().trim() === 'android13' || String(process.env.WA_BROWSER || '').toLowerCase().trim() === 'android-13')
+        ? "Browsers.android('13')"
+        : JSON.stringify(browserProfile);
+    console.log(`🧩 Pairing browser profile: ${profileLabel} ${isAndroidProfile ? '— Android companion (fresh pairing required)' : ''}`);
 
     const sock = makeWASocket({
         logger: pino({ level: 'silent' }),
         auth: state,
-        browser: Browsers.appropriate('Chrome'),
+        browser: browserProfile,
         version,
+        mobile: false,
         printQRInTerminal: false,
         defaultQueryTimeoutMs: 60000,
         keepAliveIntervalMs: 45000,
@@ -704,9 +814,29 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
                 console.log('   3. Tap "Link a Device"');
                 console.log('   4. Tap "Link with phone number instead"');
                 console.log('   5. Enter the code above: ' + code + '\n');
-                console.log('⏳ Waiting for you to enter the code (up to 2 minutes)...\n');
+                console.log('⏳ Waiting for you to enter the code (up to 2 minutes)...');
+                console.log('⚠️ Do not restart the bot while entering the code — a restart invalidates it.\n');
             } catch (error) {
-                console.error('\n❌ Failed to request pairing code:', error.message);
+                const pairingError = String((error && error.message) || error);
+                console.error('\n❌ Failed to request pairing code:', pairingError);
+
+                // WhatsApp refused the companion_hello RPC. For the Android profile
+                // this is a server-side rejection (401/bad-request), not a number
+                // formatting issue. Fall back to QR instead of killing the process.
+                if (/bad-request|rate-overlimit|not-authorized/i.test(pairingError)) {
+                    console.log('⚠️ WhatsApp refused the pairing-code request (server-side rejection).');
+                    console.log('   This is common with the Android companion profile; it is not your number format.');
+                    usePairingCode = false;      // future reconnects use QR
+                    pairingNumber = null;        // stop retrying the code
+                    console.log('💡 Falling back to QR. If no QR appears, wait a while and retry with WA_BROWSER=chrome.');
+                    if (qr) {
+                        console.log('\n📱 Scan this QR code with WhatsApp:\n');
+                        qrcode.generate(qr, { small: true });
+                        console.log('\n');
+                    }
+                    return;
+                }
+
                 console.log('\n💡 Troubleshooting:');
                 console.log('   • Verify phone number format (must include country code)');
                 console.log('   • Delete session folder if code doesn\'t match number');
@@ -730,8 +860,26 @@ async function connectToWhatsApp(usePairingCode, sessionPath) {
             console.log('❌ Connection closed.');
             console.log('📊 Reason code:', statusCode);
 
+            if (statusCode === 516) {
+                console.log('ℹ️ 516 = restart required (common right after a pairing step). Reconnecting with saved credentials...');
+            }
+
             if (statusCode === DisconnectReason.loggedOut) {
-                console.log('\n❌ Logged out. Delete session folder and re-authenticate.\n');
+                const wasRegistered = !!(sock.authState && sock.authState.creds && sock.authState.creds.registered);
+                if (!wasRegistered && sessionPath) {
+                    try {
+                        fs.rmSync(sessionPath, { recursive: true, force: true });
+                        console.log('🧹 Cleared the failed (unregistered) pairing session so the next attempt starts clean.');
+                    } catch (cleanupErr) {
+                        console.log('⚠️ Could not clear the failed session:', cleanupErr.message);
+                    }
+                }
+                console.log('\n❌ Logged out / link registration rejected (401).');
+                console.log('💡 WhatsApp frequently rejects link attempts after repeated tries (attestation / rate limit). Try:');
+                console.log('   • Wait before retrying (sometimes up to 24h).');
+                console.log('   • Use QR scan instead of the pairing code, on the same phone and network.');
+                console.log('   • Ensure only one bot instance is pairing (stop extra PM2 processes).');
+                console.log('   • If WA_BROWSER=android, revert to WA_BROWSER=chrome in .env.\n');
                 rl.close();
                 process.exit(0);
             } else {
@@ -1204,52 +1352,92 @@ ${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
 
     // tagall moved to features/group.js
 
+    // WhatsApp nests view-once media inside several possible wrappers, and newer
+    // clients sometimes add layers (document-with-caption, device-sent, edited,
+    // associated-child, bot-invoke...). Deep-unwrap all of them before looking
+    // for the actual media message.
+    const MESSAGE_WRAPPER_KEYS = [
+        'viewOnceMessageV2Extension', 'viewOnceMessageV2', 'viewOnceMessage',
+        'documentWithCaptionMessage', 'ephemeralMessage', 'deviceSentMessage',
+        'editedMessage', 'associatedChildMessage', 'botInvokeMessage',
+        'groupStatusMessageV2', 'groupStatusMessage'
+    ];
+    const VIEW_ONCE_KEYS = ['viewOnceMessageV2Extension', 'viewOnceMessageV2', 'viewOnceMessage'];
+
+    function deepUnwrap(message) {
+        let current = message;
+        const chain = [];
+        let guard = 0;
+        while (current && guard++ < 12) {
+            chain.push(current);
+            let next = null;
+            for (const key of MESSAGE_WRAPPER_KEYS) {
+                if (current[key] && current[key].message) { next = current[key].message; break; }
+            }
+            if (!next) break;
+            current = next;
+        }
+        return { inner: current, chain };
+    }
+
     const unwrapViewOnce = (m) => {
-        if (!m) {
-            console.log('🔍 unwrapViewOnce: No message provided');
-            return null;
-        }
-
-        console.log('🔍 unwrapViewOnce: Message keys:', Object.keys(m));
-
-        let x = m;
-
-        // Unwrap ephemeral first
-        if (x.ephemeralMessage) {
-            console.log('🔍 unwrapViewOnce: Unwrapping ephemeralMessage');
-            x = x.ephemeralMessage.message;
-            console.log('🔍 unwrapViewOnce: After ephemeral unwrap, keys:', Object.keys(x));
-        }
-
-        // Check all view-once variants (try V2 first as it's most common)
-        if (x.viewOnceMessageV2) {
-            console.log('✅ unwrapViewOnce: Found viewOnceMessageV2');
-            if (x.viewOnceMessageV2.message) {
-                console.log('🔍 Inner message keys:', Object.keys(x.viewOnceMessageV2.message));
-                return x.viewOnceMessageV2.message;
-            }
-        }
-
-        if (x.viewOnceMessage) {
-            console.log('✅ unwrapViewOnce: Found viewOnceMessage (V1)');
-            if (x.viewOnceMessage.message) {
-                console.log('🔍 Inner message keys:', Object.keys(x.viewOnceMessage.message));
-                return x.viewOnceMessage.message;
-            }
-        }
-
-        if (x.viewOnceMessageV2Extension) {
-            console.log('✅ unwrapViewOnce: Found viewOnceMessageV2Extension');
-            if (x.viewOnceMessageV2Extension.message) {
-                console.log('🔍 Inner message keys:', Object.keys(x.viewOnceMessageV2Extension.message));
-                return x.viewOnceMessageV2Extension.message;
-            }
-        }
-
-        console.log('❌ unwrapViewOnce: No view-once message found');
-        console.log('Available keys:', Object.keys(x));
-        return null;
+        if (!m) return null;
+        const { inner, chain } = deepUnwrap(m);
+        const sawViewOnce = chain.some((node) => VIEW_ONCE_KEYS.some((key) => !!node[key]));
+        return sawViewOnce ? inner : null;
     };
+
+    // Describe a stub/empty view-once envelope so we can log what WhatsApp sent.
+    function describeViewOnceStub(msg) {
+        const rawParams = msg && msg.messageStubParameters;
+        const params = Array.isArray(rawParams) ? rawParams.join(' | ') : (rawParams || '');
+        return {
+            isViewOnceKey: !!(msg && msg.key && msg.key.isViewOnce),
+            hasPayload: !!(msg && msg.message),
+            stubType: msg && msg.messageStubType,
+            stubParams: params,
+            stubHint: /absent from node|unavailable|fanout|stub|missing/i.test(String(params))
+        };
+    }
+
+    // Try each candidate payload (wrapper first, then unwrapped) and pass the
+    // original key + reuploadRequest so expired/best-effort media can be retried.
+    async function downloadMediaWithFallback(sock, msgKey, variants) {
+        let lastError = null;
+        const seen = new Set();
+        for (const variant of variants) {
+            if (!variant || seen.has(variant)) continue;
+            seen.add(variant);
+            try {
+                return await downloadMediaMessage(
+                    { message: variant, key: msgKey },
+                    'buffer',
+                    {},
+                    { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }
+                );
+            } catch (err) {
+                lastError = err;
+            }
+        }
+        throw lastError || new Error('No downloadable media payload');
+    }
+
+    // A media node is only downloadable when it carries a non-empty media key
+    // AND a non-empty URL/directPath. Quoted view-once placeholders often have
+    // an empty Buffer mediaKey and/or no URL, which Baileys reports as
+    // "No valid media URL or directPath" / "Cannot derive from empty media key".
+    function isNonEmpty(value) {
+        if (value === undefined || value === null) return false;
+        if (Buffer.isBuffer(value)) return value.length > 0;
+        if (typeof value === 'string') return value.trim().length > 0;
+        if (typeof value === 'object' && Array.isArray(value.data)) return value.data.length > 0;
+        return true;
+    }
+    function hasUsableMedia(messageLike) {
+        const node = messageLike && (messageLike.imageMessage || messageLike.videoMessage || messageLike.audioMessage || messageLike.documentMessage);
+        if (!node) return false;
+        return isNonEmpty(node.mediaKey) && (isNonEmpty(node.url) || isNonEmpty(node.directPath));
+    }
 
     const getQuotedMessage = (msg) => {
         if (!msg || !msg.message) return null;
@@ -1314,7 +1502,18 @@ ${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
             console.log('🔍 Quoted message type:', contextInfo.quotedMessage ? Object.keys(contextInfo.quotedMessage)[0] : 'none');
         }
 
-        const quotedMsg = getQuotedMessage(msg);
+        let quotedMsg = getQuotedMessage(msg);
+        // Fallback: load the quoted message directly (helps when the in-memory
+        // cache missed it or WhatsApp delivered a stub envelope).
+        const quoteCtx = m?.extendedTextMessage?.contextInfo || m?.imageMessage?.contextInfo || m?.videoMessage?.contextInfo;
+        const quoteStanzaId = quoteCtx?.stanzaId || quoteCtx?.stanzaIdV2;
+        const quotedUsable = hasUsableMedia(quotedMsg) || hasUsableMedia(unwrapViewOnce(quotedMsg));
+        if ((!quotedMsg || !quotedUsable) && quoteStanzaId) {
+            try {
+                const loaded = await sock.loadMessage(msg.key.remoteJid, quoteStanzaId);
+                if (loaded && loaded.message) quotedMsg = loaded.message;
+            } catch {}
+        }
         console.log('Quoted message:', quotedMsg ? 'Found' : 'Not found');
 
         if (!quotedMsg) {
@@ -1337,17 +1536,22 @@ ${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
 
         let hasViewOnce = checkMsg.viewOnceMessage || checkMsg.viewOnceMessageV2 || checkMsg.viewOnceMessageV2Extension;
 
-        // Method 2: Check contextInfo for view-once indicator (newer WhatsApp versions)
+        // Method 2: Deep-unwrap any nested wrapper (documentWithCaption, deviceSent, …)
+        const deepInner = unwrapViewOnce(quotedMsg);
+        if (!hasViewOnce && deepInner) hasViewOnce = true;
+
+        // Method 3: Check contextInfo for view-once indicator (newer WhatsApp versions)
         if (!hasViewOnce && contextInfo) {
             // If contextInfo has isViewOnce flag or quotedMessage came from view-once
             hasViewOnce = contextInfo.isViewOnce === true ||
                          contextInfo.isViewOnce === 1 ||
-                         (contextInfo.quotedMessage && (quotedMsg.imageMessage || quotedMsg.videoMessage || quotedMsg.audioMessage));
+                         (contextInfo.quotedMessage && !!(deepInner && (deepInner.imageMessage || deepInner.videoMessage || deepInner.audioMessage)));
         }
 
         console.log('🔍 Has view-once?', !!hasViewOnce);
 
-        const isQuotedMedia = !!(quotedMsg.imageMessage || quotedMsg.videoMessage || quotedMsg.audioMessage);
+        const mediaInner = deepInner || quotedMsg;
+        const isQuotedMedia = !!(mediaInner.imageMessage || mediaInner.videoMessage || mediaInner.audioMessage);
         if (!hasViewOnce && !isQuotedMedia) {
             await sock.sendMessage(msg.key.remoteJid, {
                 text: `❌ That's not a view-once message!\n\n💡 The message you replied to is a regular ${Object.keys(checkMsg)[0] || 'message'}`
@@ -1356,13 +1560,22 @@ ${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
         }
 
         // Try to unwrap view-once, if it fails, use quotedMsg directly (already unwrapped)
-        let inner = unwrapViewOnce(quotedMsg);
+        let inner = deepInner || unwrapViewOnce(quotedMsg);
         console.log('View-once unwrapped:', inner ? 'Yes' : 'No');
 
         // If unwrapping failed, quotedMsg might already be the inner content
         if (!inner && (quotedMsg.imageMessage || quotedMsg.videoMessage || quotedMsg.audioMessage)) {
             console.log('🔍 Using quotedMsg directly (already unwrapped)');
             inner = quotedMsg;
+        }
+
+        if (inner && !hasUsableMedia(inner)) {
+            await sock.sendMessage(msg.key.remoteJid, {
+                text: `❌ This view-once media can't be recovered.\n\n` +
+                      `WhatsApp delivered only a stub (no mediaKey/url) — usually because the bot was offline, the media was already opened, or this is a web-class companion.\n\n` +
+                      `💡 Enable auto view-once (${config.prefix}autoviewonce on) and keep the bot online when the message arrives.`
+            });
+            return;
         }
 
         if (!inner) {
@@ -1374,7 +1587,7 @@ ${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
 
         try {
             console.log('📥 Downloading view-once media...');
-            const buffer = await downloadMediaMessage({ message: inner }, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+            const buffer = await downloadMediaWithFallback(sock, msg.key, [quotedMsg, inner]);
 
             if (inner.imageMessage) {
                 console.log('📤 Sending image...');
@@ -1414,19 +1627,35 @@ ${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
         let contextInfo = null;
         const m = msg.message;
         if (m.extendedTextMessage?.contextInfo) { contextInfo = m.extendedTextMessage.contextInfo; }
-        const quotedMsg = getQuotedMessage(msg);
+        let quotedMsg = getQuotedMessage(msg);
+        const quoteStanzaId2 = contextInfo?.stanzaId || contextInfo?.stanzaIdV2;
+        const quotedUsable2 = hasUsableMedia(quotedMsg) || hasUsableMedia(unwrapViewOnce(quotedMsg));
+        if ((!quotedMsg || !quotedUsable2) && quoteStanzaId2) {
+            try {
+                const loaded = await sock.loadMessage(msg.key.remoteJid, quoteStanzaId2);
+                if (loaded && loaded.message) quotedMsg = loaded.message;
+            } catch {}
+        }
         if (!quotedMsg) { await sock.sendMessage(msg.key.remoteJid, { text: `❌ Please reply to a view-once message with ${config.prefix}vv2` }); return; }
         let checkMsg = quotedMsg;
         if (checkMsg.ephemeralMessage) { checkMsg = checkMsg.ephemeralMessage.message; }
-        let hasViewOnce = checkMsg.viewOnceMessage || checkMsg.viewOnceMessageV2 || checkMsg.viewOnceMessageV2Extension;
-        if (!hasViewOnce && contextInfo) { hasViewOnce = contextInfo.isViewOnce === true || contextInfo.isViewOnce === 1 || (contextInfo.quotedMessage && (quotedMsg.imageMessage || quotedMsg.videoMessage || quotedMsg.audioMessage)); }
-        const isQuotedMedia = !!(quotedMsg.imageMessage || quotedMsg.videoMessage || quotedMsg.audioMessage);
+        const deepInner2 = unwrapViewOnce(quotedMsg);
+        let hasViewOnce = checkMsg.viewOnceMessage || checkMsg.viewOnceMessageV2 || checkMsg.viewOnceMessageV2Extension || !!deepInner2;
+        if (!hasViewOnce && contextInfo) { hasViewOnce = contextInfo.isViewOnce === true || contextInfo.isViewOnce === 1 || (contextInfo.quotedMessage && !!(deepInner2 && (deepInner2.imageMessage || deepInner2.videoMessage || deepInner2.audioMessage))); }
+        const mediaInner2 = deepInner2 || quotedMsg;
+        const isQuotedMedia = !!(mediaInner2.imageMessage || mediaInner2.videoMessage || mediaInner2.audioMessage);
         if (!hasViewOnce && !isQuotedMedia) { await sock.sendMessage(msg.key.remoteJid, { text: `❌ That's not a view-once message!` }); return; }
-        let inner = unwrapViewOnce(quotedMsg);
+        let inner = deepInner2 || unwrapViewOnce(quotedMsg);
         if (!inner && (quotedMsg.imageMessage || quotedMsg.videoMessage || quotedMsg.audioMessage)) { inner = quotedMsg; }
         if (!inner) { await sock.sendMessage(msg.key.remoteJid, { text: `❌ Failed to unwrap view-once message` }); return; }
+        if (!hasUsableMedia(inner)) {
+            await sock.sendMessage(msg.key.remoteJid, {
+                text: `❌ This view-once media can't be recovered (stub without mediaKey/url).\n\n💡 Enable ${config.prefix}autoviewonce on and keep the bot online when it arrives.`
+            });
+            return;
+        }
         try {
-            const buffer = await downloadMediaMessage({ message: inner }, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+            const buffer = await downloadMediaWithFallback(sock, msg.key, [quotedMsg, inner]);
             if (inner.imageMessage) { await sock.sendMessage(dmJid, { image: buffer, caption: 'Opened view-once 👀' }); }
             else if (inner.videoMessage) { await sock.sendMessage(dmJid, { video: buffer, caption: 'Opened view-once 👀' }); }
             else if (inner.audioMessage) { await sock.sendMessage(dmJid, { audio: buffer, mimetype: inner.audioMessage.mimetype || 'audio/mpeg', ptt: false, fileName: 'audio' }); }
@@ -3152,9 +3381,13 @@ ${config.prefix}setvar <key> <value>
             if (message.ephemeralMessage)
                 return extractMessageText(message.ephemeralMessage.message);
 
-            // View once messages
-            if (message.viewOnceMessage || message.viewOnceMessageV2 || message.viewOnceMessageV2Extension)
-                return extractMessageText(message.viewOnceMessage?.message || message.viewOnceMessageV2?.message);
+            // View once messages (all wrapper variants)
+            if (message.viewOnceMessage || message.viewOnceMessageV2 || message.viewOnceMessageV2Extension) {
+                const inner = message.viewOnceMessageV2Extension?.message
+                    || message.viewOnceMessageV2?.message
+                    || message.viewOnceMessage?.message;
+                if (inner) return extractMessageText(inner);
+            }
 
             // Image/Video captions
             if (message.imageMessage?.caption)
@@ -3191,8 +3424,27 @@ ${config.prefix}setvar <key> <value>
             // Only handle notify messages (new messages), ignore history sync (append)
             if (m.type !== 'notify') return;
 
-            const msg = m.messages[0];
-            if (!msg.message) return;
+            const msg = m.messages && m.messages[0];
+            if (!msg) return;
+
+            // WhatsApp sometimes delivers View-Once as a stub (no message payload).
+            // Surface that clearly instead of silently dropping it.
+            if (!msg.message) {
+                const diag = describeViewOnceStub(msg);
+                if (diag.isViewOnceKey || diag.stubType || diag.stubParams) {
+                    console.log('⚠️ View-once/stub without payload:', {
+                        chat: msg.key && msg.key.remoteJid,
+                        id: msg.key && msg.key.id,
+                        isViewOnceKey: diag.isViewOnceKey,
+                        stubType: diag.stubType,
+                        stubParams: diag.stubParams,
+                        hint: diag.stubHint
+                            ? 'WhatsApp sent a stub (Message absent from node / fanout). Set WA_BROWSER=android and re-pair, or ask the sender to resend.'
+                            : 'No message payload received.'
+                    });
+                }
+                return;
+            }
             
             const rawTs = msg.messageTimestamp;
             let tsMs = 0;
@@ -3212,7 +3464,7 @@ ${config.prefix}setvar <key> <value>
             }
 
             if (connectedAtMs && tsMs && tsMs < (connectedAtMs - CONNECT_GRACE_MS)) return;
-            try { presenceTargets.add(msg.key.remoteJid); } catch {}
+            try { addPresenceTarget(msg.key.remoteJid); } catch {}
 
             // Capture the sender's display name (pushName) for the contact/name store.
             // In groups, key.participant may be a LID and key.participantAlt the real
@@ -3285,7 +3537,7 @@ ${config.prefix}setvar <key> <value>
             try {
                 const id = msg.key.id || '';
                 const k = `${msg.key.remoteJid}:${id}`;
-                if (!messageStore.has(k)) messageStore.set(k, msg.message);
+                if (!messageStore.has(k)) rememberMessage(k, msg.message);
             } catch {}
 
             // Track activity (24h window, global across groups)
@@ -3372,32 +3624,45 @@ ${config.prefix}setvar <key> <value>
                 }
             }
 
-            // Auto view-once handler - works for all incoming view-once messages
+            // Auto view-once handler — handles wrapped view-once AND clients that
+            // send the media directly with key.isViewOnce (no wrapper).
             const autoVOEnabled = process.env.AUTO_VIEW_ONCE === 'true' || autoViewOnceChats.has('global');
 
-            if (autoVOEnabled) {
-                console.log('🔍 Auto view-once: Checking for view-once message...');
-                const incomingVOMsg = unwrapViewOnce(msg.message);
-                console.log('🔍 Auto view-once: View-once found:', !!incomingVOMsg);
+            if (autoVOEnabled && !msg.key.fromMe) {
+                const wrappedInner = unwrapViewOnce(msg.message);
+                const directMedia = (msg.message.imageMessage || msg.message.videoMessage || msg.message.audioMessage)
+                    ? msg.message
+                    : null;
+                const flaggedDirect = (msg.key && msg.key.isViewOnce) ? directMedia : null;
+                const incomingVOMsg = wrappedInner || flaggedDirect;
 
-                if (incomingVOMsg) {
+                if (!incomingVOMsg && msg.key && msg.key.isViewOnce) {
+                    console.log('⚠️ View-once key flagged but no media wrapper found. Message keys:', Object.keys(msg.message || {}));
+                }
+
+                if (incomingVOMsg && !hasUsableMedia(incomingVOMsg)) {
+                    console.log('⚠️ View-once payload has no mediaKey/url (stub); cannot auto-open.');
+                } else if (incomingVOMsg) {
                     try {
-                        console.log('🔍 Auto view-once: Detected view-once message');
-                        console.log('🔍 Auto view-once: Message keys:', Object.keys(incomingVOMsg));
-
-                        const buffer = await downloadMediaMessage({ message: incomingVOMsg }, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+                        const buffer = await downloadMediaWithFallback(sock, msg.key, [
+                            wrappedInner ? msg.message : null, // let baileys unwrap the original wrapper
+                            incomingVOMsg,
+                            directMedia
+                        ]);
 
                         if (incomingVOMsg.imageMessage) {
-                            console.log('📤 Auto view-once: Sending image...');
                             await sock.sendMessage(msg.key.remoteJid, { image: buffer, caption: '👀 Auto-opened view-once image' });
                         } else if (incomingVOMsg.videoMessage) {
-                            console.log('📤 Auto view-once: Sending video...');
                             await sock.sendMessage(msg.key.remoteJid, { video: buffer, caption: '👀 Auto-opened view-once video' });
+                        } else if (incomingVOMsg.audioMessage) {
+                            await sock.sendMessage(msg.key.remoteJid, { audio: buffer, mimetype: incomingVOMsg.audioMessage.mimetype || 'audio/mpeg', ptt: false, fileName: 'audio' });
                         }
-                        console.log('✅ Auto view-once: Successfully processed');
                     } catch (error) {
-                        console.error('❌ Auto view-once error:', error);
-                        console.error('Full error:', error.stack);
+                        console.error('❌ Auto view-once error:', error.message);
+                        const diag = describeViewOnceStub(msg);
+                        if (diag.stubHint) {
+                            console.log('💡 View-once payload was a stub. Consider WA_BROWSER=android + re-pair.');
+                        }
                     }
                 }
             }
@@ -4575,6 +4840,83 @@ ${config.prefix}setvar <key> <value>
       console.error('❌ Failed to register apk command:', e && e.message ? e.message : e);
     }
 
+    // ── Dynamic .menu ─────────────────────────────────────────────────────────
+    // Built from the live command registry each time it runs, so it can never
+    // drift from the commands actually registered (old or new). Unknown/new
+    // commands are collected in the "Others" section, so nothing is ever missed.
+    registerCommand('menu', 'Display bot menu with all commands', async (sock, msg) => {
+        const categoryOrder = [
+            { title: '👥 Group', cmds: ['add', 'kick', 'kickall', 'kickgroup', 'promote', 'demote', 'mute', 'unmute', 'tag', 'tagall', 'warn', 'resetwarn', 'warnlimit', 'antilink', 'welcome', 'invite', 'revoke', 'join', 'ginfo', 'inactive', 'autoreact', 'vcf', 'gpp', 'left', 'del'] },
+            { title: '⚙️ General', cmds: ['menu', 'ping', 'help', 'session', 'repo', 'getjid', 'savejid', 'block', 'save', 'uptime', 'restart', 'update', 'autostatus', 'antidelete', 'autoviewonce', 'vv', 'vv2', 'gemini', 'alive', 'wapresence'] },
+            { title: '📥 Downloads', cmds: ['song', 'songs', 'spotify', 'ytvideo', 'yts', 'tiktok', 'apk', 'mediafire', 'movie', 'anime', 'anime2'] },
+            { title: '🎵 Audio', cmds: ['mp3', 'reverse', 'bass', 'speed', 'cut', 'lyrics', 'shazam'] },
+            { title: '🎨 Text Maker', cmds: ['metallic', 'fire', 'neon', 'glitch', 'matrix', 'luxurygold', 'chrome', 'thunder', 'ice', 'snow', 'purple', 'devil', 'hacker', 'light', 'lightstyles', 'lightstyle', 'tattoo', 'impressive', 'leaves', 'sand', 'blackpink', '1917', 'arena', 'wings', 'christmas1', 'christmas2', 'frost', 'deadpool', 'neonavatar', 'game1', 'game2', 'dbz', 'naruto', 'pixelglitch', 'arrow'] },
+            { title: '🖼️ Media & Stickers', cmds: ['sticker', 's', 'sticker2', 'simage', 'gif', 'img', 'image', 'emojimix', 'emojixmix', 'fancy', 'fancytext'] },
+            { title: '🎮 Games', cmds: ['ttt', 'wcg', 'trivia'] },
+            { title: '🎭 Meme', cmds: ['hug', 'kiss', 'slap', 'punch', 'party', 'winner', 'cry', 'bite', 'happy', 'pat'] },
+            { title: '🌤️ Weather', cmds: ['weather', 'forecast'] },
+            { title: '👑 Owner & Vars', cmds: ['seevar', 'mode', 'prefix', 'ownernumber', 'setvar', 'setsudo', 'delsudo', 'seesudo', 'sudo', 'pp', 'nverify', 'otplock', 'vtu', 'vtug', 'schedule', 'schedules', 'schedulecancel', 'aza'] },
+            { title: '🎲 Fun', cmds: ['flirt', 'dare'] }
+        ];
+
+        const placed = new Set();
+        let menuText = `╭──────────────────────╮\n│      *《 ${config.botName} 》*      │\n╰──────────────────────╯\n\n` +
+            `📌 *BOT INFO*\n` +
+            `│ Prefix: ${config.prefix}\n` +
+            `│ Mode: ${config.botMode.toUpperCase()}\n` +
+            `│ Version: ${config.botVersion}\n` +
+            `│ Commands: ${commands.size}\n\n`;
+
+        for (const section of categoryOrder) {
+            const present = section.cmds.filter((c) => commands.has(c));
+            if (!present.length) continue;
+            menuText += `╭─ ${section.title} ─╮\n`;
+            for (const c of present) menuText += `│ ${config.prefix}${c}\n`;
+            menuText += '╰──────────────────────╯\n\n';
+            present.forEach((c) => placed.add(c));
+        }
+
+        const others = Array.from(commands.keys()).filter((c) => !placed.has(c)).sort();
+        if (others.length) {
+            menuText += '╭─ 📌 Others ─╮\n';
+            for (const c of others) menuText += `│ ${config.prefix}${c}\n`;
+            menuText += '╰──────────────────────╯\n\n';
+        }
+
+        menuText += `💡 ${config.prefix}help <command> for usage\n` +
+            `${config.botMode === 'private' ? '🔒 Private Mode' : '🌐 Public Mode'}`;
+
+        const imageFormats = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
+        let menuImagePath = null;
+        for (const format of imageFormats) {
+            const imagePath = path.join(__dirname, `menu_img.${format}`);
+            if (fs.existsSync(imagePath)) { menuImagePath = imagePath; break; }
+        }
+
+        try {
+            if (menuImagePath) {
+                await sock.sendMessage(msg.key.remoteJid, {
+                    image: fs.readFileSync(menuImagePath),
+                    caption: menuText,
+                    ...CHANNEL_CONTEXT
+                });
+            } else {
+                await sock.sendMessage(msg.key.remoteJid, { text: menuText, ...CHANNEL_CONTEXT });
+            }
+        } catch (error) {
+            console.error('⚠️ Menu send failed, retrying as text:', error.message);
+            await sock.sendMessage(msg.key.remoteJid, { text: menuText, ...CHANNEL_CONTEXT });
+        }
+    });
+
+    // Aliases so `.sudo` and `.fancytext` exist like their siblings.
+    if (commands.has('fancy')) {
+        registerCommand('fancytext', 'Alias for fancy (fancy Unicode text)', commands.get('fancy').handler);
+    }
+    if (commands.has('seesudo')) {
+        registerCommand('sudo', 'Alias for seesudo — list sudo users (owner only)', commands.get('seesudo').handler);
+    }
+
     return sock;
 }
 
@@ -4601,9 +4943,13 @@ async function showMenu() {
     }
 
     // Check if session already has credentials
-    if (fs.existsSync(path.join(sessionPath, 'creds.json'))) {
-        console.log('✅ Found existing credentials. Reconnecting...\n');
+    if (sessionHasRegistration(sessionPath)) {
+        console.log('✅ Found existing registered credentials. Reconnecting...\n');
         return await connectToWhatsApp(false, sessionPath);
+    }
+
+    if (fs.existsSync(path.join(sessionPath, 'creds.json'))) {
+        console.log('⚠️ Found an unregistered (failed/partial) session — starting a fresh pairing for it.\n');
     }
 
     if (isNonInteractive) {
@@ -4674,13 +5020,23 @@ showMenu().catch(err => {
         try { await sock.sendPresenceUpdate('paused', jid); } catch {}
         await sock.sendMessage(jid, { text: response });
     });
+    // Bounded presence targets — keeps the 20s presence loop cheap on long sessions.
     const presenceTargets = new Set();
+    const PRESENCE_TARGETS_MAX = 300;
+    function addPresenceTarget(jid) {
+        if (!jid || presenceTargets.has(jid)) return;
+        presenceTargets.add(jid);
+        if (presenceTargets.size > PRESENCE_TARGETS_MAX) {
+            const oldest = presenceTargets.values().next().value;
+            if (oldest !== undefined) presenceTargets.delete(oldest);
+        }
+    }
     try {
         sock.ev.on('chats.set', ({ chats }) => {
-            try { for (const c of chats) presenceTargets.add(c.id); } catch {}
+            try { for (const c of chats) addPresenceTarget(c.id); } catch {}
         });
         sock.ev.on('chats.update', (updates) => {
-            try { for (const u of updates) if (u.id) presenceTargets.add(u.id); } catch {}
+            try { for (const u of updates) if (u.id) addPresenceTarget(u.id); } catch {}
         });
     } catch {}
     let presenceInterval = null;
@@ -4733,7 +5089,7 @@ showMenu().catch(err => {
         if (ok) {
             process.env.WAPRESENCE_STATE = state;
             try {
-                presenceTargets.add(jid);
+                addPresenceTarget(jid);
                 if (state === 'available') { await sock.sendPresenceUpdate('available'); }
                 await sock.sendPresenceUpdate(state, jid);
             } catch {}
